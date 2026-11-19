@@ -85,12 +85,13 @@ const emptyLaborRow = (): LaborRowState => ({
   hourlyRateInput: formatMoneyInputBR(0),
 });
 
-const MONTAGEM_CATEGORIAS: MontagemCategoria[] = ["Marmore", "Vidro", "Aluminio", "ProdutosProntos"];
+const MONTAGEM_CATEGORIAS: MontagemCategoria[] = ["Marmore", "Vidro", "Aluminio", "ProdutosProntos", "Portao"];
 const MONTAGEM_CATEGORIA_LABELS: Record<MontagemCategoria, string> = {
   Marmore: "Mármore",
   Vidro: "Vidro",
   Aluminio: "Alumínio",
   ProdutosProntos: "Produtos Prontos",
+  Portao: "Portas Automáticas de Enrolar",
 };
 
 const normalizeRow = (row: any): Montagem => ({

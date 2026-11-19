@@ -31,7 +31,11 @@ import { resolveMaterialPurchaseLengthMeters } from "../utils/materialPurchaseLe
 import { getCompositionLineBreakdown } from "../utils/productComposition";
 import { supabase } from "../services/supabase";
 import { createQuoteHistoryEntry } from "../services/quoteHistoryServices";
+import ProductModal from "./ProductModal";
+import { createUniqueProduct } from "../utils/productPersistence";
 import { getCashFlow, updateCashFlowEntry } from "../services/cashFlowServices";
+import { absorbFixedCost, priceFromMargin } from "../utils/pricing";
+import PortaEnrolarForm, { PortaPricing } from "./quote/PortaEnrolarForm";
 
 const normalizeText = (value: unknown) =>
   String(value ?? "")
@@ -198,7 +202,32 @@ interface NewQuoteProps {
   onUpdateQuote?: (quote: Quote) => Promise<void>;
   onAddNewClient: (client: Client) => void;
   onCancel: () => void;
+  // Produto único criado aqui no orçamento — entra na lista global de produtos.
+  onProductCreated?: (product: Product) => void;
 }
+
+// Setores do "Produto único": categorias permitidas na criação e a aba do
+// orçamento onde o produto cai depois de salvo.
+type UniqueSector = "MARMORE" | "VIDROS" | "ALUMINIO" | "PORTAO" | "PRONTOS";
+const UNIQUE_SECTORS: {
+  id: UniqueSector;
+  label: string;
+  description: string;
+  categories: string[];
+  tab: "GRANITO" | "VIDROS" | "ALUMINIO" | "ACESSORIOS";
+}[] = [
+  { id: "MARMORE", label: "Mármore", description: "Bancada, soleira, peça sob medida.", categories: ["MARMORE"], tab: "GRANITO" },
+  { id: "VIDROS", label: "Vidros", description: "Box, porta, janela fora do padrão.", categories: ["VIDRO"], tab: "VIDROS" },
+  { id: "ALUMINIO", label: "Alumínio", description: "Esquadria ou grade especial.", categories: ["ALUMINIO"], tab: "ALUMINIO" },
+  {
+    id: "PORTAO",
+    label: "Portas Automáticas de Enrolar",
+    description: "Conserto de porta automática de enrolar com peças novas.",
+    categories: ["FERRO PORTAS AUTOMATICAS DE ENROLAR", "ACESSORIOS PORTAS AUTOMATICAS DE ENROLAR", "MOTOR RESIDENCIAL", "MOTOR PORTAS AUTOMATICAS DE ENROLAR", "ACESSORIO DE MOTOR"],
+    tab: "ACESSORIOS",
+  },
+  { id: "PRONTOS", label: "Produtos Prontos", description: "Item vendido por quantidade.", categories: ["ACESSORIO DE MOTOR"], tab: "ACESSORIOS" },
+];
 
 const normalizeMaterialVariant = (variant: Record<string, unknown>) => {
   const name = String(
@@ -239,7 +268,7 @@ const NewQuote: React.FC<NewQuoteProps> = ({
   currentUser,
   clients,
   rawMaterials: rawMaterialsProp,
-  products,
+  products: allProducts,
   montagens,
   freightRates,
   freightConfig: freightConfigProp,
@@ -252,6 +281,7 @@ const NewQuote: React.FC<NewQuoteProps> = ({
   onUpdateQuote,
   onAddNewClient,
   onCancel,
+  onProductCreated,
 }) => {
   // ============================
   //           STATES
@@ -370,6 +400,33 @@ const NewQuote: React.FC<NewQuoteProps> = ({
   );
   const [isDeliveryDateManual, setIsDeliveryDateManual] = useState<boolean>(false);
   const [items, setItems] = useState<QuoteItem[]>([]);
+
+  // Produtos únicos (criados dentro de um orçamento) ficam fora dos
+  // seletores — só aparecem os criados agora ou já usados neste orçamento.
+  const [createdUniqueProducts, setCreatedUniqueProducts] = useState<Product[]>([]);
+  // Chave em string: a lista só muda quando muda o conjunto de únicos usados,
+  // não a cada item adicionado (vários efeitos dependem de "products").
+  const usedUniqueKey = useMemo(() => {
+    const uniqueIds = new Set(allProducts.filter((p) => p.isUnique).map((p) => String(p.id)));
+    const used = new Set<string>();
+    [...items, ...((editingQuote?.items as QuoteItem[]) || [])].forEach((it) => {
+      if (it?.productId && uniqueIds.has(String(it.productId))) used.add(String(it.productId));
+    });
+    return Array.from(used).sort().join(",");
+  }, [allProducts, items, editingQuote]);
+  const products = useMemo(() => {
+    const keep = new Set<string>([
+      ...createdUniqueProducts.map((p) => String(p.id)),
+      ...usedUniqueKey.split(",").filter(Boolean),
+    ]);
+    const known = new Set(allProducts.map((p) => String(p.id)));
+    return [
+      ...allProducts.filter((p) => !p.isUnique || keep.has(String(p.id))),
+      ...createdUniqueProducts.filter((p) => !known.has(String(p.id))),
+    ];
+  }, [allProducts, createdUniqueProducts, usedUniqueKey]);
+  const [uniquePickerOpen, setUniquePickerOpen] = useState(false);
+  const [uniqueSector, setUniqueSector] = useState<UniqueSector | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<Quote["paymentMethod"]>("Cartão");
   const [discount, setDiscount] = useState<number>(0);
   const [discountMode, setDiscountMode] = useState<"percent" | "fixed">("percent");
@@ -626,6 +683,8 @@ const NewQuote: React.FC<NewQuoteProps> = ({
   >([{ id: "1", length: 0, width: 0, quantity: 1 }]);
   const [poDescription, setPoDescription] = useState<string>("");
   const [isPoGridVisible, setIsPoGridVisible] = useState<boolean>(true);
+  // Porta de enrolar reaberta pelo "Editar" da lista de itens.
+  const [portaEditingItem, setPortaEditingItem] = useState<QuoteItem | null>(null);
 
   // VIDROS (builder)
   const [gwSelectedProduct, setGwSelectedProduct] = useState<string>("");
@@ -839,7 +898,11 @@ const NewQuote: React.FC<NewQuoteProps> = ({
   // Produtos "prontos" (categoria "ACESSORIO DE MOTOR") — controles,
   // fechaduras, cremalheiras, etc. Não têm fórmula por medida, só preço/qtd.
   const accessoryProducts = useMemo(() => {
-    return products.filter((product) => normalizeText(product.category || "").includes("ACESSORIO DE MOTOR"));
+    return products.filter((product) => {
+      const cat = normalizeText(product.category || "");
+      // Produto único de portão (conserto) também é vendido por quantidade aqui.
+      return cat.includes("ACESSORIO DE MOTOR") || (product.isUnique && /PORTAO|ENROLAR|MOTOR/.test(cat));
+    });
   }, [products]);
 
   const filteredAccessoryProducts = useMemo(() => {
@@ -1190,12 +1253,11 @@ const NewQuote: React.FC<NewQuoteProps> = ({
       : undefined;
     const effectiveMargin = colorMarginEntry ? colorMarginEntry[1] : product.desiredProfitMargin;
 
-    const profitMargin = effectiveMargin / 100;
-    const variableCostMargin = totalVariablePercent / 100;
-    const fixedRate = Math.min((Number(product.fixedCostRate) > 0 ? Number(product.fixedCostRate) : globalFixedCostRate) / 100, 0.99);
-    // Passo 1: absorve custo fixo na base (método planilha Excel)
-    const costWithFixed = fixedRate > 0 ? totalCostOfGoods / (1 - fixedRate) : totalCostOfGoods;
-    const fixedCostUnit = costWithFixed - totalCostOfGoods;
+    // Passo 1: absorve custo fixo na base (método planilha Excel) — ver utils/pricing.ts
+    const { costWithFixed, fixedCostValue: fixedCostUnit } = absorbFixedCost(
+      totalCostOfGoods,
+      Number(product.fixedCostRate) > 0 ? Number(product.fixedCostRate) : globalFixedCostRate
+    );
 
     // Preço por m² (definido manualmente por cor): pra produtos que variam
     // por área (ex.: chapas de mármore), onde a usuária sabe o preço de
@@ -1227,23 +1289,10 @@ const NewQuote: React.FC<NewQuoteProps> = ({
     } else if (fixedSalePrice > 0) {
       unitPrice = fixedSalePrice;
     } else {
-      // Passo 2: aplica variáveis + lucro sobre o custo absorvido
-      const variableAndProfitDivisor = 1 - variableCostMargin - profitMargin;
-      unitPrice =
-        variableAndProfitDivisor > 0 ? costWithFixed / variableAndProfitDivisor : costWithFixed * 2;
-
-      // Piso de lucro mínimo em R$ por unidade (ex.: portões pequenos onde a
-      // % normal gera pouco lucro em reais). Só entra em ação quando o lucro
-      // calculado pela margem percentual fica abaixo do mínimo configurado.
-      const minProfitValue = Number(product.minProfitValue || 0);
-      if (minProfitValue > 0) {
-        const profitPerUnit = unitPrice * profitMargin;
-        if (profitPerUnit < minProfitValue) {
-          const variableDivisor = 1 - variableCostMargin;
-          unitPrice =
-            variableDivisor > 0 ? (costWithFixed + minProfitValue) / variableDivisor : costWithFixed + minProfitValue;
-        }
-      }
+      // Passo 2: aplica variáveis + lucro sobre o custo absorvido, com o
+      // piso de lucro mínimo em R$ por unidade (ex.: portões pequenos onde a
+      // % normal gera pouco lucro em reais).
+      unitPrice = priceFromMargin(costWithFixed, totalVariablePercent, effectiveMargin, Number(product.minProfitValue || 0));
     }
 
     return {
@@ -1263,6 +1312,64 @@ const NewQuote: React.FC<NewQuoteProps> = ({
         hours: line.hours * quantity,
         total: line.total * quantity,
       })),
+    };
+  };
+
+  // Porta de enrolar: o custo (fornecedor + frete do fornecedor) vem pronto
+  // do PortaEnrolarForm; aqui só aplica a MESMA formação de preço dos demais
+  // produtos, com margem/custo fixo/lucro mínimo/mão de obra do produto
+  // "Porta de Enrolar Automática" do catálogo. Se esse produto tiver
+  // composição própria cadastrada (ex.: algum insumo), ela soma no custo.
+  const portaPricing: PortaPricing = (productId, materialCostTotal, quantity, installHours) => {
+    const product = products.find((p) => p.id === productId);
+    if (!product) return null;
+    const qty = Math.max(1, quantity);
+    const extra = calculateItemPrice(productId, 1, 1, qty, "Padrão");
+    const extraMaterialCost = Number(extra.materialCost || 0);
+    // Porta acima do limite de largura: troca as horas de instalação do
+    // produto pelas horas da faixa maior (Produtos → Porta de Enrolar).
+    let laborBreakdown: QuoteItemLaborLine[] = (extra as any).laborBreakdown || [];
+    if (installHours && (installHours.prof !== undefined || installHours.ajud !== undefined)) {
+      const lines = laborBreakdown.filter((l) => !/\(instalação\)/.test(l.role));
+      const add = (role: string, rawCount: number, hours: number, rate: number) => {
+        const count = rawCount > 0 ? rawCount : 1;
+        if (hours > 0 && rate > 0) lines.push({ role, count, hours: hours * qty, rate, total: count * hours * rate * qty });
+      };
+      add(
+        "Profissional (instalação)",
+        Number(product.instProfCount || 0),
+        installHours.prof ?? Number(product.instProfInstHours || 0),
+        Number(product.instProfRate || 0)
+      );
+      add(
+        "Ajudante (instalação)",
+        Number(product.instHelpCount || 0),
+        installHours.ajud ?? Number(product.instHelpInstHours || 0),
+        Number(product.instHelpRate || 0)
+      );
+      laborBreakdown = lines;
+    }
+    const laborCost = laborBreakdown.length > 0 ? laborBreakdown.reduce((s, l) => s + l.total, 0) : Number(extra.laborCost || 0);
+    const totalCost = materialCostTotal + extraMaterialCost + laborCost;
+    const unitCost = totalCost / qty;
+    const { costWithFixed, fixedCostValue } = absorbFixedCost(
+      unitCost,
+      Number(product.fixedCostRate) > 0 ? Number(product.fixedCostRate) : globalFixedCostRate
+    );
+    const unitPrice = priceFromMargin(
+      costWithFixed,
+      totalVariablePercent,
+      Number(product.desiredProfitMargin || 0),
+      Number(product.minProfitValue || 0)
+    );
+    return {
+      price: unitPrice * qty,
+      cost: totalCost,
+      laborCost,
+      laborBreakdown,
+      fixedCostValue: fixedCostValue * qty,
+      extraMaterialCost,
+      extraMaterialBreakdown: (extra as any).materialBreakdown || [],
     };
   };
 
@@ -1356,6 +1463,28 @@ const NewQuote: React.FC<NewQuoteProps> = ({
   }, [mrSelectedProductId, mrPieces, selectedColor, products, rawMaterials, mrMontagemTotal, mrCubaTotal, mrAccessoryTotal]);
 
   // ============================
+  // Salva o produto único (fora da grade fixa), abre a aba do setor com ele
+  // já selecionado — daí é só informar medida/cor/quantidade e adicionar.
+  const handleSaveUniqueProduct = async (productData: Omit<Product, "id">) => {
+    const sector = UNIQUE_SECTORS.find((s) => s.id === uniqueSector);
+    const result = await createUniqueProduct(productData);
+    if ("message" in result) {
+      alert(`Não foi possível salvar o produto único.\n\n${result.message}`);
+      return;
+    }
+    const product = result.product;
+    setCreatedUniqueProducts((prev) => [...prev, product]);
+    onProductCreated?.(product);
+    setUniqueSector(null);
+    if (!sector) return;
+    setActiveCategory(sector.tab);
+    if (sector.tab === "GRANITO") { setMrProductSearch(""); setMrSelectedProductId(product.id); }
+    else if (sector.tab === "VIDROS") { setGwProductSearch(""); setGwSelectedProduct(product.id); }
+    else if (sector.tab === "ALUMINIO") { setAlProductSearch(""); setAlSelectedProductId(product.id); }
+    else { setAcProductSearch(""); setAcSelectedProductId(product.id); }
+    setTimeout(() => itemFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
+
 const categories = [
   {
     id: "GRANITO" as const,
@@ -1394,8 +1523,8 @@ const categories = [
   },
   {
     id: "PORTAO" as const,
-    label: "Portão",
-    description: "Portões de correr, basculantes e especiais.",
+    label: "Portas Automáticas de Enrolar",
+    description: "Porta de enrolar automática sob medida — a composição é calculada pelas medidas.",
     icon: (
       <Icon className="w-4 h-4">
         <rect x="3" y="5" width="18" height="14" rx="2" />
@@ -2299,7 +2428,9 @@ const categories = [
     return part ? part.slice(part.indexOf(":") + 1).trim() : undefined;
   };
 
-  const getItemFormCategory = (item: QuoteItem): "GRANITO" | "VIDROS" | "ALUMINIO" | "ACESSORIOS" | null => {
+  const getItemFormCategory = (
+    item: QuoteItem
+  ): "GRANITO" | "VIDROS" | "ALUMINIO" | "ACESSORIOS" | "PORTA_ENROLAR" | null => {
     if (item.composition?.category) return item.composition.category;
     if (item.piecesBreakdown || marmoreProducts.some((p) => p.id === item.productId)) return "GRANITO";
     if (glassProducts.some((p) => p.id === item.productId)) return "VIDROS";
@@ -2312,6 +2443,17 @@ const categories = [
     const category = getItemFormCategory(item);
     if (!category) return false;
     const comp = item.composition;
+
+    // Porta de enrolar: o formulário próprio (PortaEnrolarForm) recarrega
+    // medidas/opcionais/ajustes a partir de composition.portaEnrolar.
+    if (category === "PORTA_ENROLAR") {
+      setActiveCategory("PORTAO");
+      setPortaEditingItem(item);
+      setEditingItemId(null);
+      setFormEditItemId(item.id);
+      setTimeout(() => itemFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+      return true;
+    }
 
     setActiveCategory(category);
     setSelectedColor(item.selectedColor || "");
@@ -2390,6 +2532,7 @@ const categories = [
 
   const cancelFormEdit = () => {
     setFormEditItemId(null);
+    setPortaEditingItem(null);
     setMrPieces([{ id: Date.now().toString(), length: 0, width: 0, quantity: 1 }]);
     setMrMontagens([]);
     setMrCubas([]);
@@ -3697,6 +3840,56 @@ const handleSavePDF = async () => {
 
       {/* PRODUCT BUILDER + CATEGORIAS EM CARDS */}
       <div ref={itemFormRef} className="bg-white p-6 rounded-xl shadow-md scroll-mt-4">
+        {uniquePickerOpen && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setUniquePickerOpen(false)}>
+            <div className="w-full max-w-3xl rounded-2xl bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+              <div className="mb-4 flex items-start justify-between gap-4">
+                <div>
+                  <h3 className="text-lg font-semibold text-gray-900">Produto único</h3>
+                  <p className="text-sm text-gray-500">
+                    Fica registrado só para este orçamento (não entra na grade de produtos fixos). Escolha o setor:
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setUniquePickerOpen(false)}
+                  className="rounded-full border border-gray-300 px-3 py-1 text-sm text-gray-600 hover:bg-gray-100"
+                >
+                  Fechar
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {UNIQUE_SECTORS.map((sector) => (
+                  <button
+                    key={sector.id}
+                    type="button"
+                    onClick={() => {
+                      setUniquePickerOpen(false);
+                      setUniqueSector(sector.id);
+                    }}
+                    className="rounded-xl border border-gray-200 bg-white px-4 py-3 text-left transition hover:border-primary-400 hover:bg-primary-50"
+                  >
+                    <span className="block text-sm font-bold text-gray-800">{sector.label}</span>
+                    <span className="mt-1 block text-[11px] leading-snug text-gray-500">{sector.description}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+        {uniqueSector && (
+          <ProductModal
+            product={null}
+            onClose={() => setUniqueSector(null)}
+            onSave={handleSaveUniqueProduct}
+            rawMaterials={rawMaterials}
+            variableExpenses={variableExpenses}
+            currentUser={currentUser}
+            allowedCategories={UNIQUE_SECTORS.find((s) => s.id === uniqueSector)?.categories}
+            title={`Produto único — ${UNIQUE_SECTORS.find((s) => s.id === uniqueSector)?.label ?? ""}`}
+            compact
+          />
+        )}
         {formEditItemId && (
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 px-4 py-3">
             <p className="text-sm text-amber-900">
@@ -3715,7 +3908,14 @@ const handleSavePDF = async () => {
         <div className="mb-6">
           <div className="flex items-center justify-between mb-3">
             <h3 className="text-sm font-semibold text-gray-700">Selecione o tipo de orçamento</h3>
-            <span className="text-[11px] uppercase tracking-wide text-gray-400">Categorias</span>
+            <button
+              type="button"
+              onClick={() => setUniquePickerOpen(true)}
+              title="Cria um produto só para este orçamento (conserto, peça sob medida) — não entra na grade de produtos fixos"
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg border border-primary-300 text-primary-700 bg-primary-50 hover:bg-primary-100"
+            >
+              <span className="text-base leading-none">+</span> Produto único
+            </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
@@ -4536,39 +4736,20 @@ const handleSavePDF = async () => {
           </div>
         )}
 
-{activeCategory === "PORTAO" && (
-  <div className="mt-6">
-    <label className="block text-xs font-bold text-gray-600 mb-2 uppercase">
-      Escolha a Cor *
-    </label>
-
-    <div className="flex flex-wrap gap-2">
-      {availableColors.map((color) => (
-        <button
-          key={color}
-          type="button"
-          onClick={() => setSelectedColor(color)}
-          className={`
-            px-4 py-2 rounded-lg border text-sm font-semibold transition-all
-            ${
-              selectedColor === color
-                ? "bg-primary-600 text-white border-primary-600 shadow-md scale-105"
-                : "bg-white text-gray-700 border-gray-300 hover:bg-gray-100"
-            }
-          `}
-        >
-          {color}
-        </button>
-      ))}
-    </div>
-
-    {!selectedColor && (
-      <p className="text-xs text-red-500 mt-2">
-        A cor é obrigatória.
-      </p>
-    )}
-  </div>
-)}
+        {/* PORTÃO → Porta de Enrolar Automática (composição calculada
+            sozinha a partir das medidas — ver utils/portaEnrolar.ts). */}
+        {activeCategory === "PORTAO" && (
+          <PortaEnrolarForm
+            montagens={montagens}
+            pricing={portaPricing}
+            isAdmin={currentUser?.role === "Admin"}
+            editingItem={formEditItemId ? portaEditingItem : null}
+            onCommit={(item) => {
+              commitItem(item);
+              setPortaEditingItem(null);
+            }}
+          />
+        )}
 
  {activeCategory === "VIDROS" && (
           <div className="mt-6 space-y-5 border border-blue-100 rounded-xl p-4 bg-blue-50/40">
@@ -5137,6 +5318,11 @@ const handleSavePDF = async () => {
                     >
                       <td className="px-3 py-2 font-medium text-gray-800">
                         {item.productName}
+                        {item.composition?.portaEnrolar?.portaGrande && (
+                          <span className="ml-2 px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-orange-800 border border-orange-300">
+                            PORTA GRANDE
+                          </span>
+                        )}
                         {formEditItemId === item.id && (
                           <span className="ml-2 text-[10px] font-bold uppercase text-amber-700">em edição ↑</span>
                         )}

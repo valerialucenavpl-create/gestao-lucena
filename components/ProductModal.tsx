@@ -28,10 +28,15 @@ import { supabase } from "../services/supabase";
 interface ProductModalProps {
   product: Product | null;
   onClose: () => void;
-  onSave: (productData: Omit<Product, "id">) => void;
+  onSave: (productData: Omit<Product, "id">) => void | Promise<void>;
   rawMaterials: InventoryItem[];
   variableExpenses: VariableExpense[];
   currentUser: User;
+  // Produto único (criado no orçamento): limita as categorias ao setor
+  // escolhido, troca o título e deixa a tela mais compacta.
+  allowedCategories?: string[];
+  title?: string;
+  compact?: boolean;
 }
 
 const categories = [
@@ -41,10 +46,10 @@ const categories = [
   "CUBAS",
   "ACESSORIO VIDRO",
   "ACESSORIO DE ALUMINIO",
-  "FERRO PORTAO AUTOMATICO",
-  "ACESSORIOS PORTAO AUTOMATICO",
+  "FERRO PORTAS AUTOMATICAS DE ENROLAR",
+  "ACESSORIOS PORTAS AUTOMATICAS DE ENROLAR",
   "MOTOR RESIDENCIAL",
-  "MOTOR PORTAO AUTOMATICO",
+  "MOTOR PORTAS AUTOMATICAS DE ENROLAR",
   "ACESSORIO DE MOTOR",
   "MARMORE",
   "ACESSORIO DE MARMORE",
@@ -403,7 +408,11 @@ const ProductModal: React.FC<ProductModalProps> = ({
   rawMaterials,
   variableExpenses,
   currentUser: _currentUser,
+  allowedCategories,
+  title,
+  compact = false,
 }) => {
+  const categoryOptions = allowedCategories && allowedCategories.length > 0 ? allowedCategories : categories;
   const initialHourlyRate = Number((product as any)?.hourlyRate ?? 0);
   const [showExitConfirm, setShowExitConfirm] = useState(false);
 
@@ -417,7 +426,7 @@ const ProductModal: React.FC<ProductModalProps> = ({
 
   const [name, setName] = useState(String((product as any)?.name || ""));
   const [category, setCategory] = useState(
-    String((product as any)?.category || (product as any)?.productCategory || categories[0] || "")
+    String((product as any)?.category || (product as any)?.productCategory || categoryOptions[0] || "")
   );
   const [image, setImage] = useState(String((product as any)?.image || ""));
   const [composition, setComposition] = useState<ProductCompositionItem[]>(
@@ -1333,7 +1342,9 @@ const ProductModal: React.FC<ProductModalProps> = ({
     }
 
     setSubmitting(true);
-    onSave({
+    // Promise.resolve: o onSave do produto único é assíncrono e pode falhar —
+    // aí o botão volta a ficar ativo pra tentar de novo.
+    Promise.resolve(onSave({
       name: name.trim(),
       category,
       productCategory: category || productCategory,
@@ -1374,11 +1385,11 @@ const ProductModal: React.FC<ProductModalProps> = ({
       referenceHeightMm: getPositiveInteger(referenceHeightMm, 1),
       widthIncrement: Number(widthIncrement) || 0,
       heightIncrement: Number(heightIncrement) || 0,
-    });
+    })).finally(() => setSubmitting(false));
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
+    <div className={`fixed inset-0 ${compact ? "z-[70]" : "z-50"} flex items-center justify-center bg-slate-950/60 p-4`}>
       {showExitConfirm && (
         <div className="fixed inset-0 z-[200] flex items-center justify-center bg-black/60">
           <div className="bg-white dark:bg-slate-900 rounded-2xl p-6 shadow-2xl max-w-sm w-full mx-4 text-center">
@@ -1392,11 +1403,13 @@ const ProductModal: React.FC<ProductModalProps> = ({
           </div>
         </div>
       )}
-      <div className="max-h-[94vh] w-full max-w-7xl overflow-hidden rounded-[28px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl">
+      <div
+        style={compact ? { zoom: 0.85 } : undefined}
+        className="max-h-[94vh] w-full max-w-7xl overflow-hidden rounded-[28px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-6 py-5">
           <div>
             <h2 className="text-2xl font-semibold text-slate-900 dark:text-slate-100">
-              {product ? "Editar produto personalizado" : "Novo produto personalizado"}
+              {title || (product ? "Editar produto personalizado" : "Novo produto personalizado")}
             </h2>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
               Monte a composicao por materia-prima e teste a formula com largura e altura
@@ -1485,7 +1498,7 @@ const ProductModal: React.FC<ProductModalProps> = ({
                       Categoria do produto
                     </label>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {categories.map((option) => (
+                      {categoryOptions.map((option) => (
                         <button
                           key={option}
                           type="button"
@@ -1859,7 +1872,7 @@ const ProductModal: React.FC<ProductModalProps> = ({
             </section>
 
             <section className="rounded-[24px] border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-6">
-              <div className="grid gap-6 lg:grid-cols-[1.2fr,0.8fr]">
+              <div className="grid gap-6">
                 <div className="space-y-5">
                   <div>
                     <h3 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
@@ -2112,211 +2125,208 @@ const ProductModal: React.FC<ProductModalProps> = ({
                   </div>
                 </div>
 
-                {colorsToShow.map((color) => {
-                  const pricing = computeColorPricing(color);
-                  const isEditingThis = editingPriceColor === color;
-                  return (
-                    <div key={color || "__default__"} className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-3">
-                      {color && (
-                        <p className="mb-2 text-xs font-bold uppercase tracking-wide text-primary-700">{color}</p>
-                      )}
-                      <div className="space-y-1 text-[13px] text-slate-700 dark:text-slate-200">
-                        <div className="flex items-center justify-between rounded-lg bg-white dark:bg-slate-900 px-3 py-1.5">
-                          <span>Custo materia-prima</span>
-                          <strong>{formatCurrency(pricing.colorMaterialCost)}</strong>
-                        </div>
-                        <div className="flex items-center justify-between rounded-lg bg-white dark:bg-slate-900 px-3 py-1.5">
-                          <span>Mao de obra ({laborHoursTotal.toFixed(2)} h)</span>
-                          <strong>{formatCurrency(laborCost)}</strong>
-                        </div>
-                        <div className="flex items-center justify-between rounded-lg bg-white dark:bg-slate-900 px-3 py-1.5">
-                          <span>Impostos ({taxRate.toFixed(2)}%)</span>
-                          <strong>{formatCurrency(pricing.taxValue)}</strong>
-                        </div>
-                        <div className="flex items-center justify-between rounded-lg bg-white dark:bg-slate-900 px-3 py-1.5">
-                          <span>Comissao vendedora ({commissionRate.toFixed(2)}%)</span>
-                          <strong>{formatCurrency(pricing.commissionValue)}</strong>
-                        </div>
-                        {otherVariableExpenses.map((expense) => {
-                          const rate = Number(expense.value || 0);
-                          const val = pricing.effectiveSalePriceUnit * (rate / 100);
-                          return (
-                            <div key={expense.id} className="flex items-center justify-between rounded-lg bg-white dark:bg-slate-900 px-3 py-1.5">
-                              <span>{expense.name} ({rate.toFixed(2)}%)</span>
-                              <strong>{formatCurrency(val)}</strong>
-                            </div>
-                          );
-                        })}
-                        <div className="flex items-center justify-between rounded-lg bg-white dark:bg-slate-900 px-3 py-1.5">
-                          <span>Custos fixos ({fixedCostRate.toFixed(2)}%)</span>
-                          <strong>{formatCurrency(pricing.fixedCostValue)}</strong>
-                        </div>
-                        <div className="flex items-center justify-between rounded-lg bg-blue-50 px-3 py-1.5 text-blue-900">
-                          <span>
-                            Preco sugerido por unidade
-                            {pricing.pricePerSqm > 0 ? (
-                              <span className="block text-[11px] font-normal text-blue-700">
-                                Preço real é {formatCurrency(pricing.pricePerSqm)}/m² — no vão de referência acima
-                                isso dá {formatCurrency(pricing.effectiveSalePriceUnit)}; a margem abaixo já considera esse valor.
-                              </span>
-                            ) : pricing.fixedPrice > 0 && (
-                              <span className="block text-[11px] font-normal text-blue-700">
-                                Preço real (definido manualmente) é {formatCurrency(pricing.fixedPrice)} — a margem abaixo já considera esse valor.
-                              </span>
-                            )}
-                          </span>
-                          <strong>{formatCurrency(pricing.salePriceUnit)}</strong>
-                        </div>
-                        <div className="flex items-center justify-between rounded-lg bg-white dark:bg-slate-900 px-3 py-1.5">
-                          <span>Margem liquida</span>
-                          <strong>
-                            {formatCurrency(pricing.netMarginValue)} ({pricing.netMarginRate.toFixed(2)}%)
-                          </strong>
-                        </div>
-                        <div className="flex items-center justify-between rounded-lg bg-white dark:bg-slate-900 px-3 py-1.5">
-                          <span>Margem de contribuicao</span>
-                          <strong>
-                            {formatCurrency(pricing.contributionValue)} ({pricing.contributionRate.toFixed(2)}%)
-                          </strong>
-                        </div>
-                      </div>
-
-                      <div className="mt-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2">
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                          <span className="text-xs font-semibold text-emerald-900">Preço/m² (opcional)</span>
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            value={sqmPriceInputByColor[color] ?? formatMoneyInputBR(pricePerSqmByColor[color] || 0)}
-                            onFocus={(e) => e.target.select()}
-                            onChange={(e) =>
-                              setSqmPriceInputByColor((prev) => ({ ...prev, [color]: sanitizeMoneyInputBR(e.target.value) }))
-                            }
-                            onBlur={() => {
-                              const val = parseMoneyInputBR(sqmPriceInputByColor[color] ?? "");
-                              setPricePerSqmByColor((prev) => {
-                                const next = { ...prev };
-                                if (val > 0) next[color] = val;
-                                else delete next[color];
-                                return next;
-                              });
-                              setSqmPriceInputByColor((prev) => ({ ...prev, [color]: formatMoneyInputBR(val) }));
-                            }}
-                            style={{ width: 80, flexShrink: 0 }}
-                            className="rounded-lg border border-emerald-300 bg-white dark:bg-slate-900 px-2 py-1 text-right text-xs font-semibold text-emerald-900"
-                          />
-                        </div>
-                        <p className="mt-1 text-[10px] leading-tight text-emerald-700">
-                          Multiplica pela área da peça; prioridade sobre o Preço Final fixo abaixo.
-                        </p>
-                      </div>
-
-                      <div className="mt-2 rounded-2xl bg-slate-900 px-4 py-3 text-white">
-                        <div className="flex items-center justify-between">
-                          <p className="text-xs font-semibold uppercase tracking-[0.2em] text-slate-300">
-                            Preco final{color ? ` — ${color}` : ""}
-                          </p>
-                          {!isEditingThis && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPriceInputByColor((prev) => ({
-                                  ...prev,
-                                  [color]: formatMoneyInputBR(pricing.fixedPrice > 0 ? pricing.fixedPrice : pricing.salePriceUnit),
-                                }));
-                                setEditingPriceColor(color);
-                              }}
-                              className="text-xs font-semibold text-primary-300 underline hover:text-primary-200"
+                {/* Cards por cor — até 4 por linha, compactos */}
+                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                  {colorsToShow.map((color) => {
+                    const pricing = computeColorPricing(color);
+                    const isEditingThis = editingPriceColor === color;
+                    return (
+                      <div key={color || "__default__"} className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-2 min-w-0">
+                        {color && (
+                          <p className="mb-1.5 truncate text-[11px] font-bold uppercase tracking-wide text-primary-700" title={color}>{color}</p>
+                        )}
+                        <div className="space-y-0.5 text-[11px] leading-tight text-slate-700 dark:text-slate-200">
+                          <div className="flex items-center justify-between gap-2 rounded-md bg-white dark:bg-slate-900 px-2 py-1">
+                            <span>Custo materia-prima</span>
+                            <strong>{formatCurrency(pricing.colorMaterialCost)}</strong>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 rounded-md bg-white dark:bg-slate-900 px-2 py-1">
+                            <span>Mao de obra ({laborHoursTotal.toFixed(2)} h)</span>
+                            <strong>{formatCurrency(laborCost)}</strong>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 rounded-md bg-white dark:bg-slate-900 px-2 py-1">
+                            <span>Impostos ({taxRate.toFixed(2)}%)</span>
+                            <strong>{formatCurrency(pricing.taxValue)}</strong>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 rounded-md bg-white dark:bg-slate-900 px-2 py-1">
+                            <span>Comissao vendedora ({commissionRate.toFixed(2)}%)</span>
+                            <strong>{formatCurrency(pricing.commissionValue)}</strong>
+                          </div>
+                          {otherVariableExpenses.map((expense) => {
+                            const rate = Number(expense.value || 0);
+                            const val = pricing.effectiveSalePriceUnit * (rate / 100);
+                            return (
+                              <div key={expense.id} className="flex items-center justify-between gap-2 rounded-md bg-white dark:bg-slate-900 px-2 py-1">
+                                <span>{expense.name} ({rate.toFixed(2)}%)</span>
+                                <strong>{formatCurrency(val)}</strong>
+                              </div>
+                            );
+                          })}
+                          <div className="flex items-center justify-between gap-2 rounded-md bg-white dark:bg-slate-900 px-2 py-1">
+                            <span>Custos fixos ({fixedCostRate.toFixed(2)}%)</span>
+                            <strong>{formatCurrency(pricing.fixedCostValue)}</strong>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 rounded-md bg-blue-50 px-2 py-1 text-blue-900">
+                            <span
+                              title={
+                                pricing.pricePerSqm > 0
+                                  ? `Preço real é ${formatCurrency(pricing.pricePerSqm)}/m² — no vão de referência isso dá ${formatCurrency(pricing.effectiveSalePriceUnit)}; a margem já considera esse valor.`
+                                  : pricing.fixedPrice > 0
+                                  ? `Preço real (definido manualmente) é ${formatCurrency(pricing.fixedPrice)} — a margem já considera esse valor.`
+                                  : undefined
+                              }
                             >
-                              Editar
-                            </button>
-                          )}
+                              Preço sugerido
+                              {(pricing.pricePerSqm > 0 || pricing.fixedPrice > 0) && (
+                                <span className="block text-[10px] font-normal text-blue-700">
+                                  real: {formatCurrency(pricing.pricePerSqm > 0 ? pricing.effectiveSalePriceUnit : pricing.fixedPrice)}
+                                </span>
+                              )}
+                            </span>
+                            <strong>{formatCurrency(pricing.salePriceUnit)}</strong>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 rounded-md bg-white dark:bg-slate-900 px-2 py-1">
+                            <span>Margem liquida</span>
+                            <strong>
+                              {formatCurrency(pricing.netMarginValue)} ({pricing.netMarginRate.toFixed(2)}%)
+                            </strong>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 rounded-md bg-white dark:bg-slate-900 px-2 py-1">
+                            <span>Margem de contribuicao</span>
+                            <strong>
+                              {formatCurrency(pricing.contributionValue)} ({pricing.contributionRate.toFixed(2)}%)
+                            </strong>
+                          </div>
                         </div>
 
-                        {isEditingThis ? (
-                          <div className="mt-2 space-y-2">
+                        <div className="mt-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1.5" title="Multiplica pela área da peça; prioridade sobre o Preço Final fixo abaixo.">
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                            <span className="text-[11px] font-semibold text-emerald-900">Preço/m²</span>
                             <input
                               type="text"
                               inputMode="decimal"
-                              autoFocus
-                              value={priceInputByColor[color] ?? ""}
+                              value={sqmPriceInputByColor[color] ?? formatMoneyInputBR(pricePerSqmByColor[color] || 0)}
                               onFocus={(e) => e.target.select()}
                               onChange={(e) =>
-                                setPriceInputByColor((prev) => ({ ...prev, [color]: sanitizeMoneyInputBR(e.target.value) }))
+                                setSqmPriceInputByColor((prev) => ({ ...prev, [color]: sanitizeMoneyInputBR(e.target.value) }))
                               }
-                              className="w-full rounded-xl border border-slate-600 bg-slate-800 px-4 py-2 text-2xl font-semibold text-white"
+                              onBlur={() => {
+                                const val = parseMoneyInputBR(sqmPriceInputByColor[color] ?? "");
+                                setPricePerSqmByColor((prev) => {
+                                  const next = { ...prev };
+                                  if (val > 0) next[color] = val;
+                                  else delete next[color];
+                                  return next;
+                                });
+                                setSqmPriceInputByColor((prev) => ({ ...prev, [color]: formatMoneyInputBR(val) }));
+                              }}
+                              style={{ width: 80, flexShrink: 0 }}
+                              className="rounded-lg border border-emerald-300 bg-white dark:bg-slate-900 px-2 py-1 text-right text-xs font-semibold text-emerald-900"
                             />
-                            <div className="flex gap-2">
+                          </div>
+                        </div>
+
+                        <div className="mt-1.5 rounded-xl bg-slate-900 px-3 py-2 text-white">
+                          <div className="flex items-center justify-between">
+                            <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
+                              Preço final
+                            </p>
+                            {!isEditingThis && (
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setFixedSalePriceByColor((prev) => ({
+                                  setPriceInputByColor((prev) => ({
                                     ...prev,
-                                    [color]: parseMoneyInputBR(priceInputByColor[color] ?? "0"),
+                                    [color]: formatMoneyInputBR(pricing.fixedPrice > 0 ? pricing.fixedPrice : pricing.salePriceUnit),
                                   }));
-                                  setEditingPriceColor(null);
+                                  setEditingPriceColor(color);
                                 }}
-                                className="rounded-lg bg-primary-600 px-3 py-1.5 text-xs font-semibold hover:bg-primary-500"
+                                className="text-xs font-semibold text-primary-300 underline hover:text-primary-200"
                               >
-                                Salvar
+                                Editar
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingPriceColor(null)}
-                                className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
-                              >
-                                Cancelar
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <>
-                            <p className="mt-1 text-2xl font-semibold">
-                              {formatCurrency(pricing.effectiveFinalTotal)}
-                            </p>
-                            <p className="mt-0.5 text-xs text-slate-300">
-                              Considerando {getPositiveInteger(quantity, 1)} unidade(s) vendida(s).
-                            </p>
-                            <p className="mt-0.5 text-xs text-slate-300">
-                              Margem líquida real: {formatCurrency(pricing.netMarginValue)} ({pricing.netMarginRate.toFixed(2)}%)
-                            </p>
-                            {pricing.pricePerSqm > 0 && (
-                              <div className="mt-2 flex flex-wrap items-center gap-2">
-                                <span className="rounded-full bg-emerald-400/20 px-2 py-0.5 text-[11px] font-semibold text-emerald-300">
-                                  Calculado por m² ({formatCurrency(pricing.pricePerSqm)}/m²)
-                                </span>
-                              </div>
                             )}
-                            {pricing.pricePerSqm === 0 && pricing.fixedPrice > 0 && (
-                              <div className="mt-2 flex flex-wrap items-center gap-2">
-                                <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
-                                  Ajustado manualmente
-                                </span>
+                          </div>
+
+                          {isEditingThis ? (
+                            <div className="mt-2 space-y-2">
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                autoFocus
+                                value={priceInputByColor[color] ?? ""}
+                                onFocus={(e) => e.target.select()}
+                                onChange={(e) =>
+                                  setPriceInputByColor((prev) => ({ ...prev, [color]: sanitizeMoneyInputBR(e.target.value) }))
+                                }
+                                className="w-full rounded-lg border border-slate-600 bg-slate-800 px-2 py-1 text-lg font-semibold text-white"
+                              />
+                              <div className="flex gap-2">
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    setFixedSalePriceByColor((prev) => {
-                                      const next = { ...prev };
-                                      delete next[color];
-                                      return next;
-                                    });
+                                    setFixedSalePriceByColor((prev) => ({
+                                      ...prev,
+                                      [color]: parseMoneyInputBR(priceInputByColor[color] ?? "0"),
+                                    }));
+                                    setEditingPriceColor(null);
                                   }}
-                                  className="text-[11px] font-semibold text-slate-300 underline hover:text-white"
+                                  className="rounded-lg bg-primary-600 px-3 py-1.5 text-xs font-semibold hover:bg-primary-500"
                                 >
-                                  Usar cálculo automático
+                                  Salvar
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingPriceColor(null)}
+                                  className="rounded-lg border border-slate-600 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+                                >
+                                  Cancelar
                                 </button>
                               </div>
-                            )}
-                          </>
-                        )}
+                            </div>
+                          ) : (
+                            <>
+                              <p className="mt-0.5 text-lg font-semibold">
+                                {formatCurrency(pricing.effectiveFinalTotal)}
+                              </p>
+                              <p className="text-[10px] leading-tight text-slate-300">
+                                {getPositiveInteger(quantity, 1)} un. · margem {formatCurrency(pricing.netMarginValue)} ({pricing.netMarginRate.toFixed(1)}%)
+                              </p>
+                              {pricing.pricePerSqm > 0 && (
+                                <div className="mt-1 flex flex-wrap items-center gap-2">
+                                  <span className="rounded-full bg-emerald-400/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                                    Por m² ({formatCurrency(pricing.pricePerSqm)}/m²)
+                                  </span>
+                                </div>
+                              )}
+                              {pricing.pricePerSqm === 0 && pricing.fixedPrice > 0 && (
+                                <div className="mt-2 flex flex-wrap items-center gap-2">
+                                  <span className="rounded-full bg-amber-400/20 px-2 py-0.5 text-[11px] font-semibold text-amber-300">
+                                    Ajustado manualmente
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setFixedSalePriceByColor((prev) => {
+                                        const next = { ...prev };
+                                        delete next[color];
+                                        return next;
+                                      });
+                                    }}
+                                    className="text-[11px] font-semibold text-slate-300 underline hover:text-white"
+                                  >
+                                    Usar cálculo automático
+                                  </button>
+                                </div>
+                              )}
+                            </>
+                          )}
 
-                        <p className="mt-3 text-[11px] text-slate-400 dark:text-slate-500">
-                          Ao definir um valor aqui, ele substitui o cálculo automático por margem sempre que essa cor for usada num orçamento.
-                        </p>
+                        </div>
                       </div>
-                    </div>
-                  );
+                    );
                 })}
+                </div>
               </div>
             </section>
 

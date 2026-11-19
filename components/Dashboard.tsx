@@ -77,7 +77,7 @@ const ChangeIndicator: React.FC<{ change?: number | null; invert?: boolean }> = 
         </Icon>
       )}
       {rounded > 0 ? "+" : ""}
-      {rounded}% vs. mês anterior
+      {rounded}% vs. mesmos dias do mês anterior
     </span>
   );
 };
@@ -472,7 +472,14 @@ const Dashboard: React.FC<DashboardProps> = ({ setActiveView, currentUser }) => 
     return (Array.isArray(sales) ? sales : []).filter((s: any) => {
       if (!s?.saleDate) return false;
       const d = new Date(s.saleDate);
-      return d.getUTCMonth() === previousMonth && d.getUTCFullYear() === previousYear;
+      // Só até o mesmo dia de hoje (ex.: dia 3 compara 01 a 03 do mês
+      // anterior) — antes comparava o mês corrente pela metade contra o mês
+      // anterior inteiro, e o começo de todo mês aparecia como queda enorme.
+      return (
+        d.getUTCMonth() === previousMonth &&
+        d.getUTCFullYear() === previousYear &&
+        d.getUTCDate() <= now.getDate()
+      );
     });
   }, [sales, previousMonth, previousYear]);
 

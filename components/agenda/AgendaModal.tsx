@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { Agendamento, AgendaSegment, AgendaServiceType, AgendaStatus } from "../../types";
 import { createAgendamento, updateAgendamento } from "../../services/agendaServices";
-import { AGENDA_SEGMENTS, AGENDA_SERVICE_TYPES, AGENDA_STATUSES, formatDateToISO } from "../../utils/agenda";
+import { AGENDA_SEGMENTS, AGENDA_SERVICE_TYPES, AGENDA_STATUSES, formatDateToISO, agendaSegmentLabel } from "../../utils/agenda";
 
 export type AgendaSellerOption = { id: string | number; name: string };
 export type AgendaClientOption = { id: string; name: string; phone?: string };
@@ -165,7 +165,7 @@ const AgendaModal: React.FC<AgendaModalProps> = ({ sellers, clients, defaultDate
             >
               {AGENDA_SEGMENTS.map((seg) => (
                 <option key={seg} value={seg}>
-                  {seg}
+                  {agendaSegmentLabel(seg)}
                 </option>
               ))}
             </select>

@@ -5,6 +5,15 @@ export { formatDateToISO, parseDateFlexible, formatDateShort };
 
 export const AGENDA_SEGMENTS: AgendaSegment[] = ["Vidro/Esquadria", "Mármore/Granito", "Portão"];
 
+// Nome que aparece na tela. O valor gravado no compromisso continua o mesmo
+// ("Portão"), pra não quebrar os agendamentos já salvos.
+export const AGENDA_SEGMENT_LABELS: Record<string, string> = {
+  "Vidro/Esquadria": "Vidro/Esquadria",
+  "Mármore/Granito": "Mármore/Granito",
+  "Portão": "Portas Automáticas de Enrolar",
+};
+export const agendaSegmentLabel = (seg?: string) => (seg ? AGENDA_SEGMENT_LABELS[seg] || seg : "");
+
 export const AGENDA_SERVICE_TYPES: AgendaServiceType[] = [
   "Medição",
   "Instalação",

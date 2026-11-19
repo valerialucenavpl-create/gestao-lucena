@@ -13,7 +13,7 @@ export const SECTOR_COLORS: Record<Sector, string> = {
   VIDROS: "#0ea5e9", "ALUMÍNIO": "#8b5cf6", "MÁRMORE": "#f59e0b", PORTÃO: "#10b981",
 };
 export const SECTOR_LABELS: Record<Sector, string> = {
-  VIDROS: "Vidros", "ALUMÍNIO": "Alumínio", "MÁRMORE": "Mármore", PORTÃO: "Portão",
+  VIDROS: "Vidros", "ALUMÍNIO": "Alumínio", "MÁRMORE": "Mármore", PORTÃO: "Portas Automáticas de Enrolar",
 };
 
 // Data a partir da qual os dados foram conferidos — usada quando a
@@ -32,10 +32,15 @@ export const parseItems = (items: unknown): any[] => {
   return [];
 };
 
+// Setor de portas automáticas: reconhece o nome antigo das categorias
+// ("... PORTAO AUTOMATICO"), o novo ("... PORTAS AUTOMATICAS DE ENROLAR") e a
+// Porta de Enrolar (categoria "PORTA DE ENROLAR").
+export const isPortaAutomaticaText = (s: string) => s.includes("PORTAO") || s.includes("ENROLAR");
+
 export const inferSector = (item: any, byId: Record<string, any>): Sector => {
   const p = byId[String(item?.productId ?? "")];
   const s = norm(`${p?.category || ""} ${p?.name || ""} ${item?.productName || ""}`);
-  if (s.includes("PORTAO")) return "PORTÃO";
+  if (isPortaAutomaticaText(s)) return "PORTÃO";
   if (s.includes("VIDRO")) return "VIDROS";
   if (s.includes("ALUMIN")) return "ALUMÍNIO";
   return "MÁRMORE";
@@ -60,6 +65,30 @@ export const timeToYmd = (t: number) => {
   const d = new Date(t);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
+// Período de comparação: se o período está dentro de um mesmo mês (ex.: 01 a
+// 03/11), compara com os MESMOS dias do mês anterior (01 a 03/10) — antes
+// pegava os 3 dias imediatamente antes (29 a 31/10), que não é o que se
+// espera ler em "período anterior". Período que cruza meses: mesma
+// quantidade de dias logo antes.
+export const previousComparableRange = (fromYmd: string, toYmd: string): { from: string; to: string } => {
+  const [fy, fm, fd] = fromYmd.split("-").map(Number);
+  const [ty, tm, td] = toYmd.split("-").map(Number);
+  if (fy === ty && fm === tm) {
+    const daysInPrev = new Date(fy, fm - 1, 0).getDate();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const py = fm === 1 ? fy - 1 : fy;
+    const pm = fm === 1 ? 12 : fm - 1;
+    // Mês inteiro (ou até o último dia) vira o mês anterior inteiro.
+    const isMonthEnd = td === new Date(ty, tm, 0).getDate();
+    const toDay = isMonthEnd ? daysInPrev : Math.min(td, daysInPrev);
+    return { from: `${py}-${pad(pm)}-${pad(Math.min(fd, daysInPrev))}`, to: `${py}-${pad(pm)}-${pad(toDay)}` };
+  }
+  const fromT = new Date(fy, fm - 1, fd).getTime();
+  const toT = new Date(ty, tm - 1, td).getTime();
+  const days = Math.round((toT - fromT) / 86400000) + 1;
+  return { from: timeToYmd(fromT - days * 86400000), to: timeToYmd(fromT - 86400000) };
+};
+
 export const inYmdRange = (v: unknown, from: string, to: string) => {
   const s = ymd(v);
   return /^\d{4}-\d{2}-\d{2}$/.test(s) && s >= from && s <= to;

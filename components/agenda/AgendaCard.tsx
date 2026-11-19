@@ -4,6 +4,7 @@ import { Agendamento } from "../../types";
 import { getAgendamentos } from "../../services/agendaServices";
 import {
   AGENDA_SEGMENT_DOT_COLORS,
+  agendaSegmentLabel,
   formatDateToISO,
   isPendingUpcoming,
   isUpcomingActive,
@@ -85,7 +86,7 @@ const AgendaCard: React.FC = () => {
                         {item.clientName}
                       </p>
                       <p className="truncate text-xs text-gray-500 dark:text-gray-400">
-                        {item.segment}
+                        {agendaSegmentLabel(item.segment)}
                         {item.serviceType ? ` · ${item.serviceType}` : ""} — {item.description}
                       </p>
                     </div>

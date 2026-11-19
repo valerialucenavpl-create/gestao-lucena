@@ -39,7 +39,11 @@ const Field: React.FC<{ label: string; children: React.ReactNode }> = ({ label, 
 
 const MoneyInput: React.FC<{ value: number; onChange: (v: number) => void }> = ({ value, onChange }) => {
   const [text, setText] = useState(formatMoneyInputBR(value));
-  useEffect(() => setText(formatMoneyInputBR(value)), [value]);
+  // Só re-sincroniza quando o valor muda por fora (ex.: trocar o item) —
+  // reformatar a cada tecla virava "1,00" ao digitar "1" e embaralhava o resto.
+  useEffect(() => {
+    setText((prev) => (Math.abs(parseMoneyInputBR(prev) - value) < 0.005 ? prev : formatMoneyInputBR(value)));
+  }, [value]);
   return (
     <input
       style={ui.input}

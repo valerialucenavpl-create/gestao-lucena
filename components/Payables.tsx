@@ -1,24 +1,22 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { supabase } from "../services/supabase";
 import { createCashFlowEntry } from "../services/cashFlowServices";
-import { Payable, PayableInstallment } from "../types";
+import { getCashFlowCategories } from "../services/cashflowCategoriesServices";
+import { getBankAccounts } from "../services/bankAccountsServices";
+import { getCashFlowSettings } from "../services/cashflowSettingsServices";
+import { BankAccount, CashFlowSettings, Payable, PayableInstallment } from "../types";
 import {
   formatMoneyInputBR,
   parseMoneyInputBR,
   sanitizeMoneyInputBR,
 } from "../utils/money";
 
-// ─── Categorias fixas de Contas a Pagar ─────────────────────────────────────
-const PAYABLE_CATEGORIES = [
-  "MERCADORIA", "FUNCIONARIO", "IMPOSTO", "ALUGUEL", "JUROS",
-  "SISTEMA", "PATROCINIO", "ENERGIA", "AGUA", "CONSORCIO",
-  "CONTADOR", "INTERNET",
-];
-
-const EXTRA_SUBCATEGORIES = ["CUSTO FIXO", "CUSTO VARIAVEL"];
-
-// ─── CashFlow Saída plan (duplicated from CashFlowForm) ───────────────────────
-const SAIDA_PLAN: Record<string, { title: string; items: string[] }[]> = {
+// ─── Plano de contas (Saída) ──────────────────────────────────────────────────
+// Categoria/Subcategoria da conta = mesma do Caixa (Configurações → Plano de
+// Contas), então a baixa já cai no lugar certo do Caixa/DRE. Este plano fixo
+// só é usado se o do banco não carregar.
+type SaidaPlan = Record<string, { title: string; items: string[] }[]>;
+const FALLBACK_SAIDA_PLAN: SaidaPlan = {
   "CUSTOS VARIÁVEIS": [
     { title: "mercadorias / produtos", items: ["compra de mercadorias", "frete de fornecedores", "embalagens", "taxas de importação"] },
     { title: "taxas de venda", items: ["taxa de cartão", "taxa de maquininha", "taxa de plataforma / marketplace", "taxa de link de pagamento"] },
@@ -38,6 +36,22 @@ const SAIDA_PLAN: Record<string, { title: string; items: string[] }[]> = {
 };
 
 const PAYMENT_METHODS = ["PIX", "Dinheiro", "Cartão Débito", "Cartão Crédito", "Transferência Bancária", "Boleto", "Cheque"];
+
+const planHas = (plan: SaidaPlan, category: string, sub?: string) =>
+  Boolean(plan[category]) && (sub == null || plan[category].some((g) => g.items.includes(sub)));
+
+// Sugestão de plano pela conta: comissão → custos variáveis / comissões;
+// funcionário → salário do setor dele (Produção ou administrativo).
+const suggestPlan = (plan: SaidaPlan, name: string, emp?: EmployeeOption | null) => {
+  const pick = (category: string, sub: string) => (planHas(plan, category, sub) ? { category, sub } : null);
+  if (/comiss/i.test(name)) return pick("CUSTOS VARIÁVEIS", "comissões");
+  if (emp) {
+    return /produ/i.test(emp.department || "")
+      ? pick("CUSTOS FIXOS", "salários produção")
+      : pick("CUSTOS FIXOS", "salários administrativo");
+  }
+  return null;
+};
 
 const todayISO = () => {
   const d = new Date();
@@ -91,7 +105,7 @@ const normalizeRow = (row: any): Payable => ({
   createdAt: row.created_at,
 });
 
-type EmployeeOption = { id: number; name: string; active: boolean };
+type EmployeeOption = { id: number; name: string; active: boolean; department?: string };
 
 type PayableRow = {
   key: string;
@@ -107,7 +121,9 @@ type PayableRow = {
 const Payables: React.FC = () => {
   const [payables, setPayables] = useState<Payable[]>([]);
   const [loading, setLoading] = useState(true);
-  const [materialCategories, setMaterialCategories] = useState<string[]>([]);
+  const [saidaPlan, setSaidaPlan] = useState<SaidaPlan>(FALLBACK_SAIDA_PLAN);
+  const [accounts, setAccounts] = useState<BankAccount[]>([]);
+  const [cashflowSettings, setCashflowSettings] = useState<CashFlowSettings>({});
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editingPayable, setEditingPayable] = useState<Payable | null>(null);
@@ -120,13 +136,13 @@ const Payables: React.FC = () => {
 
   useEffect(() => {
     loadPayables();
-    loadCategories();
+    loadPlan();
     loadEmployees();
   }, []);
 
   const loadEmployees = async () => {
-    const { data } = await supabase.from("employees").select("id, name, active").order("name");
-    if (data) setEmployees(data.map((e: any) => ({ id: Number(e.id), name: e.name || "", active: e.active !== false })));
+    const { data } = await supabase.from("employees").select("id, name, active, department").order("name");
+    if (data) setEmployees(data.map((e: any) => ({ id: Number(e.id), name: e.name || "", active: e.active !== false, department: e.department || "" })));
   };
 
   const loadPayables = async (showLoader = true) => {
@@ -142,9 +158,20 @@ const Payables: React.FC = () => {
     if (showLoader) setLoading(false);
   };
 
-  const loadCategories = async () => {
-    const { data } = await supabase.from("material_categories").select("name").order("name");
-    if (data) setMaterialCategories(data.map((c: any) => c.name));
+  const loadPlan = async () => {
+    const [cats, accs, settings] = await Promise.all([getCashFlowCategories(), getBankAccounts(), getCashFlowSettings()]);
+    const plan: SaidaPlan = {};
+    cats.data
+      .filter((r) => r.type === "Saída" && r.active !== false)
+      .forEach((r) => {
+        const groups = plan[r.category] || (plan[r.category] = []);
+        let g = groups.find((x) => x.title === r.groupTitle);
+        if (!g) groups.push((g = { title: r.groupTitle, items: [] }));
+        if (!g.items.includes(r.subcategory)) g.items.push(r.subcategory);
+      });
+    if (Object.keys(plan).length > 0) setSaidaPlan(plan);
+    setAccounts(accs.data.filter((a) => a.active !== false));
+    setCashflowSettings(settings.data || {});
   };
 
   const handleDelete = async (id: string) => {
@@ -398,7 +425,7 @@ const Payables: React.FC = () => {
       {showForm && (
         <PayableFormModal
           payable={editingPayable}
-          materialCategories={materialCategories}
+          saidaPlan={saidaPlan}
           employees={employees}
           existingPayables={payables}
           onClose={() => setShowForm(false)}
@@ -415,6 +442,9 @@ const Payables: React.FC = () => {
       {showPayment && payingPayable && (
         <PaymentModal
           payable={payingPayable}
+          saidaPlan={saidaPlan}
+          accounts={accounts}
+          cashflowSettings={cashflowSettings}
           initialInstallmentId={payingInstallmentId}
           onClose={() => setShowPayment(false)}
           onPaid={(updated) => {
@@ -431,12 +461,12 @@ const Payables: React.FC = () => {
 // ─── PayableFormModal ──────────────────────────────────────────────────────────
 const PayableFormModal: React.FC<{
   payable: Payable | null;
-  materialCategories: string[];
+  saidaPlan: SaidaPlan;
   employees: EmployeeOption[];
   existingPayables: Payable[];
   onClose: () => void;
   onSave: (p: Payable, recurringCopies?: Payable[]) => void;
-}> = ({ payable, materialCategories, employees, existingPayables, onClose, onSave }) => {
+}> = ({ payable, saidaPlan, employees, existingPayables, onClose, onSave }) => {
   const [employeeId, setEmployeeId] = useState<number | null>(payable?.employeeId ?? null);
   const [name, setName] = useState(payable?.name || "");
   const [supplier, setSupplier] = useState(payable?.supplier || "");
@@ -453,10 +483,16 @@ const PayableFormModal: React.FC<{
   const [recurring, setRecurring] = useState(false);
   const [recurringMonths, setRecurringMonths] = useState(12);
 
-  const subcategoryOptions = useMemo(
-    () => [...materialCategories, ...EXTRA_SUBCATEGORIES],
-    [materialCategories]
-  );
+  const subcategoryGroups = saidaPlan[payableCategory] || [];
+  // Conta antiga (categoria de antes do plano de contas) continua aparecendo
+  // até ser trocada.
+  const legacyCategory = payableCategory && !saidaPlan[payableCategory] ? payableCategory : "";
+  const legacySub = productCategory && !planHas(saidaPlan, payableCategory, productCategory) ? productCategory : "";
+  const applySuggestion = (nextName: string, emp?: EmployeeOption | null) => {
+    if (payableCategory && planHas(saidaPlan, payableCategory, productCategory)) return;
+    const s = suggestPlan(saidaPlan, nextName, emp);
+    if (s) { setPayableCategory(s.category); setProductCategory(s.sub); }
+  };
 
   const cls = "w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500";
 
@@ -472,6 +508,7 @@ const PayableFormModal: React.FC<{
   const handleSubmit = async () => {
     if (!name.trim()) return alert("Nome é obrigatório.");
     if (amount <= 0) return alert("Valor precisa ser maior que 0.");
+    if (!payableCategory || !productCategory) return alert("Escolha a categoria e a subcategoria do plano de contas.");
     if (recurring && !dueDate) return alert("Conta recorrente precisa da Data de Vencimento.");
     if (recurring && installments.length > 0) return alert("Conta recorrente não pode ter parcelas — cada mês já vira uma conta.");
     setSaving(true);
@@ -538,7 +575,13 @@ const PayableFormModal: React.FC<{
         <div className="p-6 grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="md:col-span-2">
             <label className="block text-sm font-medium mb-1">Nome da Conta *</label>
-            <input className={cls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex: Compra de alumínio — Fornecedor X" />
+            <input
+              className={cls}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              onBlur={() => applySuggestion(name, employees.find((x) => x.id === employeeId))}
+              placeholder="Ex: Compra de alumínio — Fornecedor X"
+            />
           </div>
 
           <div className="md:col-span-2">
@@ -552,7 +595,7 @@ const PayableFormModal: React.FC<{
                 const emp = employees.find((x) => x.id === id);
                 if (emp) {
                   if (!supplier.trim()) setSupplier(emp.name.split(/\s+/)[0].toUpperCase());
-                  if (!payableCategory) setPayableCategory("FUNCIONARIO");
+                  applySuggestion(name, emp);
                 }
               }}
             >
@@ -590,10 +633,18 @@ const PayableFormModal: React.FC<{
           </div>
 
           <div>
-            <label className="block text-sm font-medium mb-1">Categoria</label>
-            <select className={cls} value={payableCategory} onChange={(e) => setPayableCategory(e.target.value)}>
+            <label className="block text-sm font-medium mb-1">Categoria (plano de contas)</label>
+            <select
+              className={cls}
+              value={payableCategory}
+              onChange={(e) => {
+                setPayableCategory(e.target.value);
+                setProductCategory("");
+              }}
+            >
               <option value="">Selecione</option>
-              {PAYABLE_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+              {legacyCategory && <option value={legacyCategory}>{legacyCategory} (antiga)</option>}
+              {Object.keys(saidaPlan).map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
           </div>
 
@@ -601,9 +652,19 @@ const PayableFormModal: React.FC<{
             <label className="block text-sm font-medium mb-1">Subcategoria</label>
             <select className={cls} value={productCategory} onChange={(e) => setProductCategory(e.target.value)}>
               <option value="">Selecione</option>
-              {subcategoryOptions.map((c) => <option key={c} value={c}>{c}</option>)}
+              {legacySub && <option value={legacySub}>{legacySub} (antiga)</option>}
+              {subcategoryGroups.map((g) => (
+                <optgroup key={g.title} label={g.title}>
+                  {g.items.map((it) => <option key={it} value={it}>{it}</option>)}
+                </optgroup>
+              ))}
             </select>
           </div>
+          {(legacyCategory || legacySub) && (
+            <p className="md:col-span-2 -mt-2 text-xs text-amber-700">
+              Esta conta usa a categoria antiga — escolha a do plano de contas para a baixa já cair certa no Caixa.
+            </p>
+          )}
 
           <div>
             <label className="block text-sm font-medium mb-1">Data de Vencimento</label>
@@ -710,32 +771,48 @@ const PayableFormModal: React.FC<{
 // ─── PaymentModal ──────────────────────────────────────────────────────────────
 const PaymentModal: React.FC<{
   payable: Payable;
+  saidaPlan: SaidaPlan;
+  accounts: BankAccount[];
+  cashflowSettings: CashFlowSettings;
   initialInstallmentId?: string | null;
   onClose: () => void;
   onPaid: (updated: Payable) => void;
-}> = ({ payable, initialInstallmentId, onClose, onPaid }) => {
+}> = ({ payable, saidaPlan, accounts, cashflowSettings, initialInstallmentId, onClose, onPaid }) => {
   const pendingInst = payable.installments.filter((i) => !i.paid);
   const [selectedInst, setSelectedInst] = useState<string>(
     pendingInst.find((i) => i.id === initialInstallmentId)?.id ??
       (pendingInst.length > 0 ? pendingInst[0].id : "full")
   );
   const [paymentDate, setPaymentDate] = useState(todayISO());
-  const [cfCategory, setCfCategory] = useState(Object.keys(SAIDA_PLAN)[0]);
-  const [cfSubcategory, setCfSubcategory] = useState("");
+  // Já vem com a categoria/subcategoria cadastrada na conta.
+  const [cfCategory, setCfCategory] = useState(
+    saidaPlan[payable.payableCategory || ""] ? payable.payableCategory : Object.keys(saidaPlan)[0]
+  );
+  const [cfSubcategory, setCfSubcategory] = useState(
+    planHas(saidaPlan, payable.payableCategory || "", payable.productCategory || "") ? payable.productCategory : ""
+  );
   const [paymentMethod, setPaymentMethod] = useState(PAYMENT_METHODS[0]);
+  // De qual conta (banco/caixa) sai o dinheiro — sem isso o saldo da conta
+  // no Caixa não baixa.
+  const [accountId, setAccountId] = useState("");
+  useEffect(() => {
+    const byMethod =
+      paymentMethod === "PIX" ? cashflowSettings.defaultAccountPix
+      : paymentMethod === "Dinheiro" ? cashflowSettings.defaultAccountDinheiro
+      : undefined;
+    if (byMethod && accounts.some((a) => a.id === byMethod)) setAccountId(byMethod);
+  }, [paymentMethod, cashflowSettings, accounts]);
   const [description, setDescription] = useState(
     `Pagamento: ${payable.name}${payable.supplier ? ` — ${payable.supplier}` : ""}`
   );
   const [saving, setSaving] = useState(false);
 
-  const subcategoryOptions = useMemo(
-    () => (SAIDA_PLAN[cfCategory] || []).flatMap((g) => g.items),
-    [cfCategory]
-  );
+  const subcategoryGroups = saidaPlan[cfCategory] || [];
 
   useEffect(() => {
-    setCfSubcategory(subcategoryOptions[0] || "");
-  }, [subcategoryOptions]);
+    const items = subcategoryGroups.flatMap((g) => g.items);
+    setCfSubcategory((prev) => (prev && items.includes(prev) ? prev : items[0] || ""));
+  }, [cfCategory, saidaPlan]);
 
   const paymentAmount = useMemo(() => {
     if (selectedInst === "full") return payable.amount;
@@ -747,6 +824,7 @@ const PaymentModal: React.FC<{
   const handleConfirm = async () => {
     if (!paymentDate) return alert("Data de pagamento é obrigatória.");
     if (!cfSubcategory) return alert("Selecione a subcategoria.");
+    if (accounts.length > 0 && !accountId) return alert("Selecione a conta de onde saiu o pagamento.");
     setSaving(true);
     try {
       const { data: authData } = await supabase.auth.getUser();
@@ -760,6 +838,8 @@ const PaymentModal: React.FC<{
         subcategory: cfSubcategory.trim().toLowerCase(),
         description: `${description} | ${paymentMethod}`.trim(),
         date: paymentDate,
+        paymentMethod,
+        accountId: accountId || undefined,
       });
       if (!cfResult.ok) {
         alert(`Erro ao lançar no Caixa: ${(cfResult.error as any)?.message}`);
@@ -870,16 +950,30 @@ const PaymentModal: React.FC<{
           <div>
             <label className="block text-sm font-medium mb-1">Categoria no Caixa</label>
             <select className={`${cls} uppercase`} value={cfCategory} onChange={(e) => setCfCategory(e.target.value)}>
-              {Object.keys(SAIDA_PLAN).map((c) => <option key={c} value={c}>{c}</option>)}
+              {Object.keys(saidaPlan).map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
           </div>
 
           <div>
             <label className="block text-sm font-medium mb-1">Subcategoria no Caixa</label>
             <select className={cls} value={cfSubcategory} onChange={(e) => setCfSubcategory(e.target.value)}>
-              {subcategoryOptions.map((s) => <option key={s} value={s}>{s}</option>)}
+              {subcategoryGroups.map((g) => (
+                <optgroup key={g.title} label={g.title}>
+                  {g.items.map((it) => <option key={it} value={it}>{it}</option>)}
+                </optgroup>
+              ))}
             </select>
           </div>
+
+          {accounts.length > 0 && (
+            <div>
+              <label className="block text-sm font-medium mb-1">Conta (de onde saiu o dinheiro)</label>
+              <select className={cls} value={accountId} onChange={(e) => setAccountId(e.target.value)}>
+                <option value="">Selecione</option>
+                {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+              </select>
+            </div>
+          )}
 
           <div>
             <label className="block text-sm font-medium mb-1">Descrição no Caixa</label>

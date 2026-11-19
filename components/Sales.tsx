@@ -323,7 +323,12 @@ const getComputedStatus = (sale: Sale): Exclude<FastStatus, "Todos"> => {
 
   const openEdit = (sale: SaleWithComputed) => {
     setEditingSale(sale);
-    const saleAmount = getSaleAmount(sale);
+    // Valor sugerido = total atual do pedido. O valor gravado na venda podia
+    // estar desatualizado (pedido editado depois) e salvar o modal gravava
+    // esse valor velho por cima.
+    const linkedQuote = getQuote(getSaleQuoteId(sale) || resolveQuoteUUID(sale, safeQuotes));
+    const quoteTotal = Number(linkedQuote?.totalPrice || 0);
+    const saleAmount = quoteTotal > 0 ? quoteTotal : getSaleAmount(sale);
     setEditAmount(saleAmount);
     setEditAmountInput(formatMoneyInputBR(saleAmount));
     const date = toDate(getSaleDate(sale));

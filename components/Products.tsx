@@ -1,20 +1,30 @@
-import React, { useState, ChangeEvent, useMemo } from 'react';
+import React, { useState, ChangeEvent, useMemo, useEffect } from 'react';
 import {
   Product,
   ProductCompositionItem,
   InventoryItem,
   User,
   CalculationRule,
-  VariableExpense
+  VariableExpense,
+  Quote
 } from '../types';
 import { Icon } from './icons/Icon';
 import ProductModal from "./ProductModal";
 import ProductReportModal from "./ProductReportModal";
+import PortaEnrolarSettings from "./products/PortaEnrolarSettings";
+import { PORTA_PRODUCT_NAME, loadPortaConfig } from "../services/portaEnrolarServices";
 import { supabase } from "../services/supabase";
+import {
+  buildProductPayload,
+  normalizeProductRow,
+  saveProductWithFallback,
+  showProductPersistenceWarning,
+} from "../utils/productPersistence";
 
 interface ProductsProps {
   products: Product[];
   setProducts: React.Dispatch<React.SetStateAction<Product[]>>;
+  quotes?: Quote[];
   rawMaterials: InventoryItem[];
   variableExpenses: VariableExpense[];
   currentUser: User;
@@ -23,230 +33,32 @@ interface ProductsProps {
 const Products: React.FC<ProductsProps> = ({
   products,
   setProducts,
+  quotes = [],
   rawMaterials,
   variableExpenses,
   currentUser
 }) => {
-  const normalizeComposition = (value: unknown): ProductCompositionItem[] => {
-    if (Array.isArray(value)) return value as ProductCompositionItem[];
-    if (typeof value === "string") {
-      try {
-        const parsed = JSON.parse(value);
-        return Array.isArray(parsed) ? (parsed as ProductCompositionItem[]) : [];
-      } catch {
-        return [];
-      }
-    }
-    return [];
-  };
-
-  const normalizeMarginByColor = (value: unknown): Record<string, number> | undefined => {
-    let parsed: unknown = value;
-    if (typeof value === "string") {
-      try {
-        parsed = JSON.parse(value);
-      } catch {
-        return undefined;
-      }
-    }
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-    const result: Record<string, number> = {};
-    Object.entries(parsed as Record<string, unknown>).forEach(([key, val]) => {
-      const num = Number(val);
-      if (key && Number.isFinite(num)) result[key] = num;
-    });
-    return Object.keys(result).length > 0 ? result : undefined;
-  };
-
-  const normalizeProductRow = (row: Record<string, unknown>): Product => ({
-    ...(row as unknown as Product),
-    id: String(row?.id ?? ""),
-    name: String(row?.name ?? ""),
-    category: String(row?.category || (row as any)?.productCategory || (row as any)?.productcategory || row?.product_category || ""),
-    productCategory: String(row?.productCategory ?? (row as any)?.productcategory ?? row?.product_category ?? ""),
-    productType: String(row?.productType ?? (row as any)?.producttype ?? row?.product_type ?? ""),
-    productSubCategory1: String(
-      row?.productSubCategory1 ?? (row as any)?.productsubcategory1 ?? row?.product_sub_category_1 ?? ""
-    ),
-    productSubCategory2: String(
-      row?.productSubCategory2 ?? (row as any)?.productsubcategory2 ?? row?.product_sub_category_2 ?? ""
-    ),
-    image: String(row?.image ?? (row as any)?.photo_url ?? ""),
-    composition: normalizeComposition(row?.composition),
-    desiredProfitMargin: Number(
-      row?.desiredProfitMargin ?? (row as any)?.desiredprofitmargin ?? row?.desired_profit_margin ?? 0
-    ),
-    marginByColor: normalizeMarginByColor(
-      (row as any)?.marginByColor ?? (row as any)?.marginbycolor ?? (row as any)?.margin_by_color
-    ),
-    minProfitValue: Number(
-      row?.minProfitValue ?? (row as any)?.minprofitvalue ?? row?.min_profit_value ?? 0
-    ),
-    fixedSalePrice: Number(
-      row?.fixedSalePrice ?? (row as any)?.fixedsaleprice ?? row?.fixed_sale_price ?? 0
-    ),
-    fixedSalePriceByColor: normalizeMarginByColor(
-      (row as any)?.fixedSalePriceByColor ?? (row as any)?.fixedsalepricebycolor ?? (row as any)?.fixed_sale_price_by_color
-    ),
-    pricePerSqmByColor: normalizeMarginByColor(
-      (row as any)?.pricePerSqmByColor ?? (row as any)?.pricepersqmbycolor ?? (row as any)?.price_per_sqm_by_color
-    ),
-    laborCost: Number(row?.laborCost ?? (row as any)?.laborcost ?? row?.labor_cost ?? 0),
-    productionHours: Number(row?.productionHours ?? (row as any)?.productionhours ?? row?.production_hours ?? 0),
-    assemblyHours: Number(row?.assemblyHours ?? (row as any)?.assemblyhours ?? row?.assembly_hours ?? 0),
-    hourlyRate: Number(row?.hourlyRate ?? (row as any)?.hourlyrate ?? row?.hourly_rate ?? 0),
-    fixedCostRate: Number(row?.fixedCostRate ?? (row as any)?.fixedcostrate ?? row?.fixed_cost_rate ?? 0),
-    quantityReference: Number(row?.quantityReference ?? (row as any)?.quantityreference ?? row?.quantity_reference ?? 1),
-    selectedCategoryColor: String(
-      row?.selectedCategoryColor ?? (row as any)?.selectedcategorycolor ?? row?.selected_category_color ?? ""
-    ),
-    referenceWidthMm: Number(row?.referenceWidthMm ?? (row as any)?.referencewidthmm ?? row?.reference_width_mm ?? 0),
-    referenceHeightMm: Number(row?.referenceHeightMm ?? (row as any)?.referenceheightmm ?? row?.reference_height_mm ?? 0),
-    widthIncrement: Number(row?.widthIncrement ?? (row as any)?.widthincrement ?? row?.width_increment ?? 0),
-    heightIncrement: Number(row?.heightIncrement ?? (row as any)?.heightincrement ?? row?.height_increment ?? 0),
-    professionalCount: Number(row?.professionalCount ?? (row as any)?.professionalcount ?? 0),
-    professionalHours: Number(row?.professionalHours ?? (row as any)?.professionalhours ?? 0),
-    professionalRate: Number(row?.professionalRate ?? (row as any)?.professionalrate ?? 0),
-    helperCount: Number(row?.helperCount ?? (row as any)?.helpercount ?? 0),
-    helperHours: Number(row?.helperHours ?? (row as any)?.helperhours ?? 0),
-    helperRate: Number(row?.helperRate ?? (row as any)?.helperrate ?? 0),
-    instProfCount: Number(row?.instProfCount ?? (row as any)?.instprofcount ?? 0),
-    instProfInstHours: Number(row?.instProfInstHours ?? (row as any)?.instprofinsthours ?? 0),
-    instProfRate: Number(row?.instProfRate ?? (row as any)?.instprofrate ?? 0),
-    instHelpCount: Number(row?.instHelpCount ?? (row as any)?.insthelpcount ?? 0),
-    instHelpInstHours: Number(row?.instHelpInstHours ?? (row as any)?.insthelpinsthours ?? 0),
-    instHelpRate: Number(row?.instHelpRate ?? (row as any)?.insthelprate ?? 0),
-    laborSector: String(row?.laborSector ?? (row as any)?.laborsector ?? ""),
-  } as Product);
-
-  const PRODUCTS_BAD_COLS_KEY = "products_bad_columns_v4";
-
-  const getCachedBadColumns = (): Set<string> => {
-    try {
-      const raw = sessionStorage.getItem(PRODUCTS_BAD_COLS_KEY);
-      return new Set(raw ? JSON.parse(raw) : []);
-    } catch { return new Set(); }
-  };
-
-  const cacheBadColumns = (cols: Set<string>) => {
-    try { sessionStorage.setItem(PRODUCTS_BAD_COLS_KEY, JSON.stringify(Array.from(cols))); } catch {}
-  };
-
-  const saveProductWithFallback = async (
-    mode: "insert" | "update",
-    payload: Record<string, unknown>,
-    productId?: string
-  ) => {
-    const removedColumns = new Set<string>(getCachedBadColumns());
-    let safePayload = { ...payload };
-    removedColumns.forEach((col) => delete safePayload[col]);
-
-    for (let attempt = 0; attempt < 25; attempt++) {
-      const result =
-        mode === "update"
-          ? await supabase
-              .from("products")
-              .update(safePayload)
-              .eq("id", productId as any)
-              .select()
-              .single()
-          : await supabase.from("products").insert(safePayload).select().single();
-
-      if (!result.error) {
-        cacheBadColumns(removedColumns);
-        return {
-          ok: true as const,
-          data: (result as any).data,
-          removedColumns: Array.from(removedColumns),
-        };
-      }
-
-      const message = String(result.error.message || "");
-      const unknownColumnMatch =
-        message.match(/Could not find the '([^']+)' column/i) ||
-        message.match(/column "([^"]+)" does not exist/i);
-
-      if (unknownColumnMatch?.[1]) {
-        const invalidColumn = String(unknownColumnMatch[1]);
-        removedColumns.add(invalidColumn);
-        delete safePayload[invalidColumn];
-        continue;
-      }
-
-      return {
-        ok: false as const,
-        error: result.error,
-        removedColumns: Array.from(removedColumns),
-      };
-    }
-
-    return {
-      ok: false as const,
-      error: { message: "Não foi possível salvar o produto após várias tentativas." },
-      removedColumns: Array.from(removedColumns),
-    };
-  };
-
-  const showProductPersistenceWarning = (removedColumns: string[]) => {
-    const criticalColumns = removedColumns.filter((column) =>
-      [
-        "composition",
-        "image",
-        "productCategory",
-        "product_category",
-        "productType",
-        "product_type",
-        "productSubCategory1",
-        "product_sub_category_1",
-        "productSubCategory2",
-        "product_sub_category_2",
-        "desiredProfitMargin",
-        "desired_profit_margin",
-        "marginByColor",
-        "margin_by_color",
-        "minProfitValue",
-        "min_profit_value",
-        "fixedSalePrice",
-        "fixed_sale_price",
-        "fixedSalePriceByColor",
-        "fixed_sale_price_by_color",
-        "pricePerSqmByColor",
-        "price_per_sqm_by_color",
-        "unavailableColors",
-        "referenceWidthMm",
-        "reference_width_mm",
-        "referenceHeightMm",
-        "reference_height_mm",
-        "widthIncrement",
-        "heightIncrement",
-        "professionalCount",
-        "professionalHours",
-        "professionalRate",
-        "helperCount",
-        "helperHours",
-        "helperRate",
-        "instProfCount",
-        "instProfInstHours",
-        "instProfRate",
-        "instHelpCount",
-        "instHelpInstHours",
-        "instHelpRate",
-        "laborSector",
-      ].includes(column)
-    );
-
-    if (criticalColumns.length === 0) return;
-
-    alert(
-      `O Supabase salvou o produto, mas ignorou estes campos porque a tabela products ainda não tem essas colunas: ${criticalColumns.join(", ")}. Por isso foto, composição e medidas podem sumir ao recarregar.`
-    );
-  };
-
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [isReportOpen, setIsReportOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
+  // "unique" = produtos únicos criados dentro de um orçamento (fora da grade fixa).
+  // "porta" = regras da Porta de Enrolar Automática (parâmetros, motores,
+  // vínculo com Matéria Prima) — só Admin.
+  const [viewMode, setViewMode] = useState<'catalog' | 'unique' | 'porta'>('catalog');
+  const isAdmin = currentUser?.role === 'Admin';
+
+  // Produto "Porta de Enrolar Automática": não tem composição própria (a
+  // composição é calculada pelas medidas), então o lápis abre a tela da Porta
+  // de Enrolar em vez do cadastro vazio. Guarda qual deles está em uso.
+  const [portaProdutoId, setPortaProdutoId] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    loadPortaConfig().then((r) => setPortaProdutoId(r.config.produtoId)).catch(() => {});
+  }, [viewMode]);
+  const normName = (v: string) => v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toUpperCase();
+  const isPortaProduct = (p: Product) =>
+    String(p.id) === String(portaProdutoId || '') || normName(p.name || '') === normName(PORTA_PRODUCT_NAME);
 
   const handleOpenModal = (product: Product | null = null) => {
     setEditingProduct(product ? JSON.parse(JSON.stringify(product)) : null);
@@ -259,62 +71,14 @@ const Products: React.FC<ProductsProps> = ({
   };
 
   const handleSaveProduct = async (productData: Omit<Product, 'id'>) => {
-    const payload: Record<string, unknown> = {
-      name: productData.name,
-      category: productData.category || "",
-      productCategory: productData.productCategory || "",
-      productType: productData.productType || "",
-      productSubCategory1: productData.productSubCategory1 || "",
-      productSubCategory2: productData.productSubCategory2 || "",
-      composition: productData.composition || [],
-      image: productData.image || "",
-      desiredProfitMargin: Number(productData.desiredProfitMargin || 0),
-      marginByColor: productData.marginByColor && Object.keys(productData.marginByColor).length > 0
-        ? productData.marginByColor
-        : null,
-      minProfitValue: Number(productData.minProfitValue || 0),
-      fixedSalePrice: Number(productData.fixedSalePrice || 0),
-      fixedSalePriceByColor: productData.fixedSalePriceByColor && Object.keys(productData.fixedSalePriceByColor).length > 0
-        ? productData.fixedSalePriceByColor
-        : null,
-      pricePerSqmByColor: productData.pricePerSqmByColor && Object.keys(productData.pricePerSqmByColor).length > 0
-        ? productData.pricePerSqmByColor
-        : null,
-      unavailableColors: productData.unavailableColors && productData.unavailableColors.length > 0
-        ? productData.unavailableColors
-        : null,
-      laborCost: Number(productData.laborCost || 0),
-      productionHours: Number(productData.productionHours || 0),
-      assemblyHours: Number(productData.assemblyHours || 0),
-      hourlyRate: Number(productData.hourlyRate || 0),
-      professionalCount: Number((productData as any).professionalCount || 0),
-      professionalHours: Number((productData as any).professionalHours || 0),
-      professionalRate: Number((productData as any).professionalRate || 0),
-      helperCount: Number((productData as any).helperCount || 0),
-      helperHours: Number((productData as any).helperHours || 0),
-      helperRate: Number((productData as any).helperRate || 0),
-      instProfCount: Number((productData as any).instProfCount || 0),
-      instProfInstHours: Number((productData as any).instProfInstHours || 0),
-      instProfRate: Number((productData as any).instProfRate || 0),
-      instHelpCount: Number((productData as any).instHelpCount || 0),
-      instHelpInstHours: Number((productData as any).instHelpInstHours || 0),
-      instHelpRate: Number((productData as any).instHelpRate || 0),
-      laborSector: String((productData as any).laborSector || ""),
-      fixedCostRate: Number(productData.fixedCostRate || 0),
-      quantityReference: Number(productData.quantityReference || 1),
-      selectedCategoryColor: productData.selectedCategoryColor || "",
-      referenceWidthMm: Number(productData.referenceWidthMm || 0),
-      referenceHeightMm: Number(productData.referenceHeightMm || 0),
-      widthIncrement: Number((productData as any).widthIncrement || 0),
-      heightIncrement: Number((productData as any).heightIncrement || 0),
-    };
+    const payload = buildProductPayload(productData);
 
     if (editingProduct) {
       // Atualização otimista: fecha modal e atualiza estado imediatamente
-      const optimisticProduct = normalizeProductRow({
-        id: editingProduct.id,
-        ...productData,
-      } as Record<string, unknown>);
+      const optimisticProduct = {
+        ...normalizeProductRow({ id: editingProduct.id, ...productData } as Record<string, unknown>),
+        isUnique: editingProduct.isUnique,
+      };
       setProducts((prev) =>
         prev.map((p) => (p.id === editingProduct.id ? optimisticProduct : p))
       );
@@ -468,12 +232,31 @@ const Products: React.FC<ProductsProps> = ({
     }
   };
 
+  const catalogProducts = useMemo(() => products.filter((p) => !p.isUnique), [products]);
+  const uniqueCount = products.length - catalogProducts.length;
+
+  // Em qual orçamento cada produto único foi usado (OS + cliente).
+  const uniqueUsage = useMemo(() => {
+    const m = new Map<string, string[]>();
+    quotes.forEach((q) => {
+      (Array.isArray(q.items) ? q.items : []).forEach((it: any) => {
+        const id = String(it?.productId ?? "");
+        if (!id) return;
+        const label = `OS ${q.quoteNumber ?? "—"} · ${q.customerName || "sem cliente"}`;
+        const list = m.get(id) || [];
+        if (!list.includes(label)) list.push(label);
+        m.set(id, list);
+      });
+    });
+    return m;
+  }, [quotes]);
+
   const sortedProducts = useMemo(
     () =>
-      [...products].sort((a, b) =>
+      products.filter((p) => (viewMode === 'unique' ? p.isUnique : !p.isUnique)).sort((a, b) =>
         (a.name || "").localeCompare(b.name || "", "pt-BR", { sensitivity: "base" })
       ),
-    [products]
+    [products, viewMode]
   );
 
   const categoryOptions = useMemo(() => {
@@ -496,11 +279,29 @@ const Products: React.FC<ProductsProps> = ({
     });
   }, [sortedProducts, searchTerm, categoryFilter]);
 
+  if (viewMode === 'porta') {
+    return (
+      <div className="bg-white p-6 rounded-xl shadow-md">
+        <button
+          type="button"
+          onClick={() => setViewMode('catalog')}
+          className="mb-4 px-4 py-2 border border-gray-300 text-gray-700 font-semibold rounded-lg shadow-sm hover:bg-gray-50"
+        >
+          ← Catálogo
+        </button>
+        <PortaEnrolarSettings
+          onProductCreated={(p) => setProducts((prev) => [...prev, p])}
+          onProductUpdated={(p) => setProducts((prev) => prev.map((x) => (x.id === p.id ? { ...x, ...p } : x)))}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="bg-white p-6 rounded-xl shadow-md">
       <div className="flex justify-between items-center mb-4">
         <h3 className="text-xl font-semibold text-gray-800">
-          Catálogo de Produtos
+          {viewMode === 'unique' ? 'Produtos Únicos' : 'Catálogo de Produtos'}
         </h3>
 
         <div className="flex items-center gap-2">
@@ -518,6 +319,29 @@ const Products: React.FC<ProductsProps> = ({
             Relatório
           </button>
           <button
+            onClick={() => {
+              setViewMode((m) => (m === 'unique' ? 'catalog' : 'unique'));
+              setCategoryFilter('');
+            }}
+            title="Produtos criados dentro de um orçamento, fora da grade fixa"
+            className={`flex items-center gap-2 px-4 py-2 border font-semibold rounded-lg shadow-sm ${
+              viewMode === 'unique'
+                ? 'bg-amber-50 border-amber-400 text-amber-800'
+                : 'bg-white border-gray-300 text-gray-700 hover:bg-gray-50'
+            }`}
+          >
+            {viewMode === 'unique' ? '← Catálogo' : `Produtos únicos (${uniqueCount})`}
+          </button>
+          {isAdmin && viewMode === 'catalog' && (
+            <button
+              onClick={() => setViewMode('porta')}
+              title="Regras do cálculo automático da Porta de Enrolar (parâmetros, motores, preços)"
+              className="flex items-center gap-2 px-4 py-2 bg-white border border-gray-300 text-gray-700 font-semibold rounded-lg shadow-sm hover:bg-gray-50"
+            >
+              Porta de Enrolar
+            </button>
+          )}
+          {viewMode === 'catalog' && <button
             onClick={() => handleOpenModal()}
             className="flex items-center gap-2 px-4 py-2 bg-primary-600 text-white font-semibold rounded-lg shadow-md hover:bg-primary-700"
           >
@@ -526,7 +350,7 @@ const Products: React.FC<ProductsProps> = ({
               <line x1="5" y1="12" x2="19" y2="12" />
             </Icon>
             Adicionar Produto
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -578,7 +402,7 @@ const Products: React.FC<ProductsProps> = ({
               <th className="px-6 py-3">Foto</th>
               <th className="px-6 py-3">Nome do Produto</th>
               <th className="px-6 py-3">Categoria</th>
-              <th className="px-6 py-3">Componentes</th>
+              <th className="px-6 py-3">{viewMode === 'unique' ? 'Orçamento' : 'Componentes'}</th>
               <th className="px-6 py-3 text-center">Ações</th>
             </tr>
           </thead>
@@ -607,31 +431,52 @@ const Products: React.FC<ProductsProps> = ({
 
                 <td className="px-6 py-4 font-medium text-gray-900">
                   {product.name}
+                  {isPortaProduct(product) && (
+                    String(product.id) === String(portaProdutoId || '') ? (
+                      <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 text-blue-700 border border-blue-200">
+                        em uso na Porta de Enrolar
+                      </span>
+                    ) : (
+                      <span
+                        className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300"
+                        title="Existe outro produto com este nome configurado na Porta de Enrolar — este não é usado"
+                      >
+                        duplicado — não usado, pode excluir
+                      </span>
+                    )
+                  )}
                 </td>
 
                 <td className="px-6 py-4">
-                  {product.category}
+                  {product.category || (isPortaProduct(product) ? 'PORTA DE ENROLAR' : '')}
                 </td>
 
                 <td className="px-6 py-4">
-                 {Array.isArray((product as any).composition) ? (product as any).composition.length : 0}
+                  {viewMode === 'unique'
+                    ? (uniqueUsage.get(String(product.id)) || ['Não usado em orçamento salvo']).join(' | ')
+                    : isPortaProduct(product)
+                      ? <span className="text-xs text-gray-500">calculada pelas medidas</span>
+                      : Array.isArray((product as any).composition) ? (product as any).composition.length : 0}
                 </td>
 
                 <td className="px-6 py-4 text-center space-x-2">
                   <button
-                    onClick={() => handleOpenModal(product)}
+                    onClick={() => (isPortaProduct(product) ? setViewMode('porta') : handleOpenModal(product))}
                     className="text-primary-600 hover:text-primary-800"
+                    title={isPortaProduct(product) ? 'Abrir a configuração da Porta de Enrolar' : 'Editar'}
                   >
                     ✏️
                   </button>
 
+                  {!isPortaProduct(product) && (
                   <button
                     onClick={() => handleDuplicateProduct(product)}
                     className="text-blue-500 hover:text-blue-700"
-                    title="Duplicar produto"
+                    title={product.isUnique ? "Copiar para a grade de produtos fixos" : "Duplicar produto"}
                   >
                     📋
                   </button>
+                  )}
 
                   <button
                     onClick={() => handleDeleteProduct(product.id)}
@@ -642,6 +487,14 @@ const Products: React.FC<ProductsProps> = ({
                 </td>
               </tr>
             ))}
+
+            {filteredProducts.length === 0 && viewMode === 'unique' && searchTerm.trim() === '' && categoryFilter === '' && (
+              <tr>
+                <td colSpan={5} className="px-6 py-6 text-center text-gray-400">
+                  Nenhum produto único ainda. Crie pelo botão "Produto único" dentro do orçamento.
+                </td>
+              </tr>
+            )}
 
             {filteredProducts.length === 0 && (searchTerm.trim() !== '' || categoryFilter !== '') && (
               <tr>
@@ -667,7 +520,7 @@ const Products: React.FC<ProductsProps> = ({
 
       {isReportOpen && (
         <ProductReportModal
-          products={products}
+          products={catalogProducts}
           rawMaterials={rawMaterials}
           onClose={() => setIsReportOpen(false)}
         />

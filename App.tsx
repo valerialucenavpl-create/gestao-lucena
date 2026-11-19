@@ -260,6 +260,7 @@ const normalizeProducts = (rows: ProductRow[]): Product[] => {
       referenceHeightMm: Number(
         (row as any)?.referenceHeightMm ?? (row as any)?.referenceheightmm ?? (row as any)?.reference_height_mm ?? 0
       ),
+      isUnique: Boolean((row as any)?.is_unique ?? (row as any)?.isUnique ?? false),
     }))
     .filter((product) => Boolean(product.id) && Boolean(product.name));
 };
@@ -986,9 +987,10 @@ const App: React.FC = () => {
     // que foi gerada — dar desconto/editar depois não mudava o que aparecia
     // em Vendas, Dashboard e Comissões.
     const newTotal = Number(finalQuote.totalPrice || 0);
-    const linkedSale = sales.find(
-      (s) => String(s.quoteId) === String(finalQuote.id) && (s as any).status !== "Cancelado"
-    );
+    // Inclui venda Cancelada: se ela for reativada depois, já volta com o
+    // valor certo (antes ficava congelada no valor antigo e a reativação
+    // gravava esse valor velho de novo — ex.: OS 625 presa em R$ 252).
+    const linkedSale = sales.find((s) => String(s.quoteId) === String(finalQuote.id));
     if (linkedSale && Math.abs(Number(linkedSale.amount || 0) - newTotal) > 0.005) {
       const sr = await updateSale(Number((linkedSale as any).id), { total: newTotal });
       if (sr.ok) {
@@ -999,6 +1001,42 @@ const App: React.FC = () => {
         console.warn("Valor da venda não atualizado:", (sr as any).error?.message);
       }
     }
+
+    // Editar o valor do pedido pode fechar o saldo (ex.: desconto tirando os
+    // centavos que sobraram depois do último pagamento). Só roda quando o
+    // total mudou: voltar a venda à mão para "Entregue – a receber" não muda
+    // o total e não pode ser concluída de novo aqui.
+    const previousQuote = quotes.find((q) => String(q.id) === String(finalQuote.id));
+    const totalChanged = previousQuote && Math.abs(Number(previousQuote.totalPrice || 0) - newTotal) > 0.005;
+    if (
+      totalChanged && newTotal > 0 && finalQuote.status === "Aprovado" && finalQuote.deliveredAt &&
+      !finalQuote.saleCompleted && (linkedSale as any)?.status !== "Cancelado"
+    ) {
+      const quoteEntries = cashFlow.filter((e) => String(e.orcamentoId) === String(finalQuote.id));
+      const recebido = quoteEntries
+        .filter((e) => e.type === "Entrada" && !e.isTransfer)
+        .reduce((s, e) => s + Number(e.amount || 0), 0);
+      const devolvido = quoteEntries
+        .filter((e) => e.movementKind === "devolucao")
+        .reduce((s, e) => s + Number(e.amount || 0), 0);
+      if (recebido - devolvido >= newTotal - 0.005) {
+        const concluded = await updateQuote(finalQuote.id, {
+          ...finalQuote,
+          saleCompleted: true,
+          concludedAt: new Date().toLocaleDateString("en-CA"),
+        });
+        if (concluded.ok) {
+          setQuotes((prev) => {
+            const next = prev.map((q) => (String(q.id) === String(finalQuote.id) ? (concluded.data as Quote) : q));
+            try { localStorage.setItem("local_quotes_cache", JSON.stringify(next)); } catch {}
+            return next;
+          });
+        } else {
+          console.warn("Venda não concluída automaticamente:", concluded.error?.message);
+        }
+      }
+    }
+
     // Callers que precisam saber se realmente gravou no banco (em vez de só
     // cair no cache local) checam esse retorno — ver botão "Salvar Frete /
     // Instalação / Comissão" em NewQuote.tsx, que mostrava sucesso mesmo
@@ -1225,6 +1263,7 @@ if (
             }}
             onUpdateQuote={handleUpdateQuote}
             onAddNewClient={(c: any) => setClients((prev) => [c, ...prev])}
+            onProductCreated={(p) => setProducts((prev) => [p, ...prev])}
             onCancel={() => {
               // Limpa o modo de edição só ao sair de fato da tela — limpar
               // logo após salvar (com a prévia do PDF ainda aberta) fazia o
@@ -1282,10 +1321,18 @@ if (
             saleDate={
               matchingSale?.saleDate && !isNaN(new Date(matchingSale.saleDate as any).getTime())
                 ? new Date(matchingSale.saleDate as any).toISOString().slice(0, 10)
-                : undefined
+                : // Venda "virtual" (aprovado pelo status, sem linha em sales):
+                  // a data da venda é a de aprovação.
+                  selectedQuote.status === "Aprovado" && selectedQuote.approvedAt
+                  ? String(selectedQuote.approvedAt).slice(0, 10)
+                  : undefined
             }
             onChangeSaleDate={async (ymd) => {
-              if (!matchingSale) return false;
+              if (!matchingSale) {
+                if (selectedQuote.status !== "Aprovado") return false;
+                const r: any = await handleUpdateQuote({ ...selectedQuote, approvedAt: ymd });
+                return Boolean(r?.ok);
+              }
               const r = await updateSale(Number((matchingSale as any).id), { date: `${ymd}T00:00:00.000Z` });
               if (!r.ok) return false;
               setSales((prev) =>
@@ -1374,6 +1421,7 @@ if (
           <Products
             products={products}
             setProducts={setProducts}
+            quotes={quotes}
             rawMaterials={rawMaterials}
             variableExpenses={variableExpenses}
             currentUser={currentUser}

@@ -3,6 +3,7 @@ import { supabase } from "../services/supabase";
 import { Icon } from "./icons/Icon";
 import { FreightConfig, FreightRate, User, VariableExpense } from "../types";
 import { normalizeText } from "../utils/deliveryEntries";
+import SupplierFreight from "./SupplierFreight";
 
 type Props = {
   freightRates: FreightRate[];
@@ -25,6 +26,7 @@ const Freight: React.FC<Props> = ({ freightRates, setFreightRates, freightConfig
   // Vendedoras também cadastram/editam locais (só Admin exclui).
   const canEdit = isAdmin || currentUser?.role === "Sales";
 
+  const [tab, setTab] = useState<"cliente" | "fornecedor">("cliente");
   const [saving, setSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [city, setCity] = useState("");
@@ -138,8 +140,27 @@ const Freight: React.FC<Props> = ({ freightRates, setFreightRates, freightConfig
     [freightRates]
   );
 
+  const tabCls = (active: boolean) =>
+    `pb-2 font-medium ${active ? "border-b-2 border-primary-600 text-primary-600" : "text-gray-500"}`;
+
   return (
     <div className="space-y-5">
+      <div className="flex gap-4 border-b">
+        <button type="button" className={tabCls(tab === "cliente")} onClick={() => setTab("cliente")}>
+          Frete do cliente (por km)
+        </button>
+        <button type="button" className={tabCls(tab === "fornecedor")} onClick={() => setTab("fornecedor")}>
+          Frete de Fornecedor
+        </button>
+      </div>
+
+      {tab === "fornecedor" ? (
+        <SupplierFreight
+          canEdit={isAdmin || currentUser?.role === "Finance"}
+          canDelete={isAdmin}
+        />
+      ) : (
+      <>
       {canEdit && (
         <div className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-sm p-6 space-y-4">
           <h2 className="text-lg font-bold text-gray-900 dark:text-white">
@@ -273,6 +294,8 @@ const Freight: React.FC<Props> = ({ freightRates, setFreightRates, freightConfig
           </div>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 };

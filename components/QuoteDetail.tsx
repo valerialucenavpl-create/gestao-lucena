@@ -246,6 +246,35 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
     }
   };
 
+  // Atraso por conta do cliente (obra não pronta etc.): salva na hora, com
+  // um motivo opcional — o relatório de Produção separa esses atrasos.
+  const handleToggleDelayByClient = async () => {
+    const turningOn = !localQuote.delayByClient;
+    let reason = "";
+    if (turningOn) {
+      const r = window.prompt("Motivo do atraso por conta do cliente (opcional):", "Obra do cliente não está pronta");
+      if (r === null) return;
+      reason = r.trim();
+    }
+    const previous = localQuote;
+    setLocalQuote((p) => ({ ...p, delayByClient: turningOn, delayByClientReason: reason }));
+    const result: any = await onUpdateQuote({ id: localQuote.id, delayByClient: turningOn, delayByClientReason: reason } as any);
+    if (result && result.ok === false) {
+      setLocalQuote(previous);
+      alert(
+        "Não foi possível salvar: " + (result.error?.message ?? "erro desconhecido") +
+        "\n\nSe for a primeira vez, rode o SQL supabase/2026-11-04_atraso_por_conta_do_cliente.sql no Supabase."
+      );
+      return;
+    }
+    createQuoteHistoryEntry(String(localQuote.id), { ...localQuote, delayByClient: turningOn }, "atraso_cliente", "Atraso", {
+      description: turningOn
+        ? `Marcado: atraso por conta do cliente${reason ? ` (${reason})` : ""}`
+        : "Desmarcado: atraso por conta do cliente",
+      userName: currentUser?.name || "",
+    }).catch(() => {});
+  };
+
   useEffect(() => {
     const loadPaymentConfig = async () => {
       const [accRes, setRes] = await Promise.all([getBankAccounts(), getCashFlowSettings()]);
@@ -324,6 +353,10 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
       setShowRefuseModal(true);
       return;
     }
+    // Aprovar = virou venda hoje: data da venda e previsão de entrega contam de hoje.
+    if (field === "status" && value === "Aprovado" && localQuote.status !== "Aprovado" && !extra) {
+      extra = { approvedAt: todayISO(), deliveryDate: deliveryFromSaleDay(todayISO()) };
+    }
     const updated = { ...localQuote, ...extra, [field]: value } as Quote;
     setLocalQuote(updated);
     setSaving(true);
@@ -372,10 +405,19 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
       // na lista de Orçamentos e a venda aparecia como "Pendente em
       // aprovação" mesmo já com pagamento (caso da OS 325). Aprova junto, com
       // a data da venda como data de aprovação (é ela que a DRE usa).
+      // Venda com data de hoje: aprovação e previsão de entrega passam a
+      // contar de hoje (antes a entrega continuava contando do orçamento).
       let approvedQuote = localQuote;
-      if (localQuote.status !== "Aprovado") {
-        const saleDay = useToday ? todayISO() : String(localQuote.date || "").slice(0, 10) || todayISO();
-        approvedQuote = { ...localQuote, status: "Aprovado", approvedAt: saleDay } as Quote;
+      const saleDay = useToday ? todayISO() : String(localQuote.date || "").slice(0, 10) || todayISO();
+      const needsUpdate =
+        localQuote.status !== "Aprovado" || (useToday && String(localQuote.approvedAt || "").slice(0, 10) !== saleDay);
+      if (needsUpdate) {
+        approvedQuote = {
+          ...localQuote,
+          status: "Aprovado",
+          approvedAt: saleDay,
+          ...(useToday ? { deliveryDate: deliveryFromSaleDay(saleDay) } : {}),
+        } as Quote;
         const r: any = await onUpdateQuote(approvedQuote);
         if (r && r.ok === false) {
           alert(`Não foi possível aprovar o orçamento, a venda não foi gerada: ${r.error?.message ?? "ver console"}`);
@@ -798,16 +840,88 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
   // entrega: 20 dias"); a previsão sugerida conta a partir da data da VENDA
   // (ou do orçamento, se ainda não virou venda), pulando fim de semana.
   const leadDays = Number(String(localQuote.measurementNotes || "").match(/Prazo de entrega:\s*(\d+)/i)?.[1] || 0);
-  const suggestedDeliveryDate = (() => {
-    const base = (hasSale && saleDate) || String(localQuote.date || "").slice(0, 10);
-    if (!leadDays || !base) return "";
-    const d = new Date(base + "T12:00:00");
+  const addLeadDays = (base: string, days: number) => {
+    if (!days || !base) return "";
+    const d = new Date(base.slice(0, 10) + "T12:00:00");
     if (isNaN(d.getTime())) return "";
-    d.setDate(d.getDate() + leadDays);
+    d.setDate(d.getDate() + days);
     if (d.getDay() === 6) d.setDate(d.getDate() + 2);
     else if (d.getDay() === 0) d.setDate(d.getDate() + 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-  })();
+  };
+  // Ao virar venda o prazo passa a contar do dia da venda: usa o prazo das
+  // observações; sem ele, mantém a mesma distância orçamento → entrega.
+  const deliveryFromSaleDay = (saleDay: string) => {
+    const days =
+      leadDays ||
+      Math.round(
+        (new Date(String(localQuote.deliveryDate || "").slice(0, 10) + "T12:00:00").getTime() -
+          new Date(String(localQuote.date || "").slice(0, 10) + "T12:00:00").getTime()) / 86400000
+      ) ||
+      20;
+    return addLeadDays(saleDay, days > 0 ? days : 20) || localQuote.deliveryDate;
+  };
+  // ── Previsão de entrega AUTOMÁTICA ──
+  // Sempre = data da venda (ou do orçamento, se ainda não virou venda) +
+  // prazo em dias (padrão 20), pulando fim de semana. Antes a data ficava
+  // gravada do jeito que foi criada e só aparecia uma sugestão "Usar…" —
+  // as vendedoras não clicavam e a previsão ficava errada.
+  const DEFAULT_LEAD_DAYS = 20;
+  const prazoDias = leadDays > 0 ? leadDays : DEFAULT_LEAD_DAYS;
+  const isSaleStage = Boolean((hasSale || localQuote.status === "Aprovado") && saleDate);
+  const deliveryBaseDay = (isSaleStage ? saleDate : "") || String(localQuote.date || "").slice(0, 10);
+  const isDelivered = Boolean(localQuote.deliveredAt);
+  const autoDeliveryDate = addLeadDays(deliveryBaseDay, prazoDias);
+
+  // Grava o prazo nas observações (onde ele sempre ficou) e atualiza a linha
+  // "Data prevista de entrega", que a tela de edição do orçamento relê.
+  const notesWithPrazo = (notes: string, days: number, deliveryYmd: string) => {
+    let text = String(notes || "");
+    const prazoLine = `Prazo de entrega: ${days} dias`;
+    text = /Prazo de entrega:\s*\d+\s*dias?/i.test(text)
+      ? text.replace(/Prazo de entrega:\s*\d+\s*dias?/i, prazoLine)
+      : `${prazoLine}${text ? `\n${text}` : ""}`;
+    if (deliveryYmd && /Data prevista de entrega:\s*[\d/-]+/i.test(text)) {
+      text = text.replace(/Data prevista de entrega:\s*[\d/-]+/i, `Data prevista de entrega: ${fmtDate(deliveryYmd)}`);
+    }
+    return text;
+  };
+
+  const saveDelivery = async (patch: Partial<Quote>) => {
+    const updated = { ...localQuote, ...patch } as Quote;
+    setLocalQuote(updated);
+    const r: any = await onUpdateQuote(updated);
+    if (r && r.ok === false) {
+      alert(`Não foi possível salvar a previsão de entrega: ${r.error?.message ?? "ver console"}`);
+    }
+  };
+
+  const handleChangePrazo = async (days: number) => {
+    const safe = Math.max(1, Math.min(365, Math.floor(days) || DEFAULT_LEAD_DAYS));
+    const newDelivery = addLeadDays(deliveryBaseDay, safe);
+    await saveDelivery({
+      measurementNotes: notesWithPrazo(String(localQuote.measurementNotes || ""), safe, newDelivery),
+      deliveryDate: newDelivery || localQuote.deliveryDate,
+    } as Partial<Quote>);
+  };
+
+  // Corrige sozinho quando a data gravada não bate com o cálculo (ex.: data
+  // da venda alterada, orçamento aprovado dias depois). Não mexe em pedido
+  // já entregue (o relatório de pontualidade compara previsão × entrega)
+  // nem enquanto houver edição não salva na tela.
+  const autoSyncRef = useRef<string>("");
+  useEffect(() => {
+    if (isDelivered || !autoDeliveryDate || isDirty) return;
+    if (String(localQuote.deliveryDate || "").slice(0, 10) === autoDeliveryDate) return;
+    const key = `${localQuote.id}|${autoDeliveryDate}`;
+    if (autoSyncRef.current === key) return;
+    autoSyncRef.current = key;
+    saveDelivery({
+      deliveryDate: autoDeliveryDate,
+      measurementNotes: notesWithPrazo(String(localQuote.measurementNotes || ""), prazoDias, autoDeliveryDate),
+    } as Partial<Quote>);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoDeliveryDate, isDelivered, isDirty, localQuote.id, localQuote.deliveryDate]);
 
   // ── Recibo de pagamento ──
   const [selectedPayment, setSelectedPayment] = useState<CashFlowEntry | null>(null);
@@ -1176,7 +1290,7 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
 
           {/* Datas */}
           <div style={{ display: "flex", gap: 20, marginTop: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
-            {hasSale && saleDate ? (
+            {(hasSale || localQuote.status === "Aprovado") && saleDate ? (
               <>
                 {/* Pedido que virou venda: "Data da venda" é a da VENDA (a mesma
                     da lista de Vendas/Comissões), não a de criação do orçamento
@@ -1209,21 +1323,54 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
             )}
             <div>
               <div style={{ fontSize: 10, color: "#a9b8dc", textTransform: "uppercase", marginBottom: 4 }}>Previsão de entrega</div>
-              <input
-                type="date"
-                value={isoToInput(localQuote.deliveryDate)}
-                onChange={(e) => setLocalQuote((p) => ({ ...p, deliveryDate: e.target.value }))}
-                style={{ background: "#2C53A0", border: "1px solid #4a68a8", borderRadius: 8, color: "#dde4f5", fontSize: 13, padding: "7px 10px", outline: "none" }}
-              />
-              {suggestedDeliveryDate && suggestedDeliveryDate !== isoToInput(localQuote.deliveryDate) && (
-                <button
-                  type="button"
-                  onClick={() => setLocalQuote((p) => ({ ...p, deliveryDate: suggestedDeliveryDate }))}
-                  title={`Prazo de ${leadDays} dias contado a partir da data da venda`}
-                  style={{ display: "block", marginTop: 5, background: "none", border: "none", color: "#8fa8ff", fontSize: 11, cursor: "pointer", padding: 0, textDecoration: "underline" }}
+              {/* Calculada sozinha: data da venda + prazo (sem fim de semana).
+                  O que se edita é o prazo em dias, não a data. */}
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div
+                  title={
+                    isDelivered
+                      ? "Pedido já entregue — previsão mantida como estava"
+                      : `${prazoDias} dias a partir da ${isSaleStage ? "data da venda" : "data do orçamento"} (${fmtDate(deliveryBaseDay)}), pulando fim de semana`
+                  }
+                  style={{ background: "#24478f", border: "1px solid #4a68a8", borderRadius: 8, color: "#f5f6fa", fontSize: 13, fontWeight: 700, padding: "7px 12px", minWidth: 110 }}
                 >
-                  ↻ Usar {fmtDate(suggestedDeliveryDate)} ({leadDays} dias após a venda)
-                </button>
+                  {fmtDate(isDelivered ? localQuote.deliveryDate : autoDeliveryDate || localQuote.deliveryDate)}
+                </div>
+                <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 11, color: "#a9b8dc" }}>
+                  Prazo
+                  <input
+                    key={`${localQuote.id}-${prazoDias}`}
+                    type="number"
+                    min={1}
+                    max={365}
+                    defaultValue={prazoDias}
+                    disabled={isDelivered}
+                    onBlur={(e) => {
+                      const v = Number(e.target.value);
+                      if (v && v !== prazoDias) handleChangePrazo(v);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                    }}
+                    style={{ width: 52, background: "#2C53A0", border: "1px solid #4a68a8", borderRadius: 8, color: "#dde4f5", fontSize: 13, padding: "6px 6px", outline: "none", textAlign: "center", opacity: isDelivered ? 0.6 : 1 }}
+                  />
+                  dias
+                </label>
+              </div>
+              <div style={{ fontSize: 10, color: "#8fa8ff", marginTop: 4 }}>
+                {isDelivered
+                  ? `Entregue em ${fmtDate(localQuote.deliveredAt)}`
+                  : `Automático: ${isSaleStage ? "data da venda" : "data do orçamento"} + ${prazoDias} dias`}
+              </div>
+              {localQuote.status === "Aprovado" && !localQuote.deliveredAt && (
+                <label
+                  style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 6, fontSize: 11, color: localQuote.delayByClient ? "#fbbf24" : "#a9b8dc", cursor: "pointer" }}
+                  title={localQuote.delayByClientReason || "Marque quando o atraso não é da empresa (ex.: obra do cliente não está pronta)"}
+                >
+                  <input type="checkbox" checked={Boolean(localQuote.delayByClient)} onChange={handleToggleDelayByClient} />
+                  Atraso por conta do cliente
+                  {localQuote.delayByClient && localQuote.delayByClientReason ? ` — ${localQuote.delayByClientReason}` : ""}
+                </label>
               )}
             </div>
           </div>
@@ -1302,6 +1449,14 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
                       <div style={{ flex: 1 }}>
                         <div style={{ fontWeight: 700, color: "#f5f6fa", fontSize: 15, marginBottom: 5, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                           {item.productName}
+                          {item.composition?.portaEnrolar?.portaGrande && (
+                            <span
+                              title="Alerta para produção e instalação"
+                              style={{ fontSize: 10, fontWeight: 700, textTransform: "uppercase", background: "#f9731622", color: "#fb923c", border: "1px solid #fb923c88", borderRadius: 999, padding: "2px 8px" }}
+                            >
+                              Porta grande
+                            </span>
+                          )}
                           {alteracoes.some((a) => a.itemId === item.id) && (
                             <button
                               onClick={() => setViewAlteracoesItemId(item.id)}

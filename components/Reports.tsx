@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { CashFlowEntry, Product, Quote, Sale } from "../types";
 import { getCashFlow } from "../services/cashFlowServices";
+import { openCashFlowCategoryReport } from "../utils/cashFlowCategoryReport";
+import OpenOrders from "./OpenOrders";
 import Dre from "./Dre";
 import Dfc from "./Dfc";
 import SalesReport from "./SalesReport";
@@ -63,6 +65,10 @@ const parseItems = (items: unknown): any[] => {
 
 type Sector = "VIDROS" | "ALUMÍNIO" | "MÁRMORE" | "PORTÃO";
 const SECTORS: Sector[] = ["VIDROS", "ALUMÍNIO", "MÁRMORE", "PORTÃO"];
+// Nome que aparece na tela (a chave "PORTÃO" continua igual por dentro).
+const SECTOR_NAMES: Record<Sector, string> = {
+  VIDROS: "Vidros", "ALUMÍNIO": "Alumínio", "MÁRMORE": "Mármore", PORTÃO: "Portas Automáticas de Enrolar",
+};
 const SECTOR_COLORS: Record<Sector, string> = {
   VIDROS: "#0ea5e9", "ALUMÍNIO": "#8b5cf6", "MÁRMORE": "#f59e0b", PORTÃO: "#10b981",
 };
@@ -70,7 +76,7 @@ const SECTOR_COLORS: Record<Sector, string> = {
 const inferSector = (item: any, byId: Record<string, any>): Sector => {
   const p = byId[String(item?.productId ?? "")];
   const s = norm(`${p?.category || ""} ${p?.name || ""} ${item?.productName || ""}`);
-  if (s.includes("PORTAO")) return "PORTÃO";
+  if (s.includes("PORTAO") || s.includes("ENROLAR")) return "PORTÃO";
   if (s.includes("VIDRO")) return "VIDROS";
   if (s.includes("ALUMIN")) return "ALUMÍNIO";
   return "MÁRMORE";
@@ -388,6 +394,12 @@ const Reports: React.FC<Props> = ({ sales, quotes, cashFlow, products, onUpdateQ
             className="px-3 py-1 text-xs bg-gray-100 text-gray-700 rounded-lg hover:bg-gray-200 whitespace-nowrap">
             Mês anterior
           </button>
+          <button
+            onClick={() => openCashFlowCategoryReport({ entries: cf, fromYmd: fromDate, toYmd: toDate })}
+            title="Lançamentos do Caixa no período separados por categoria e subcategoria, com média por mês"
+            className="px-3 py-1 text-xs bg-white border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 whitespace-nowrap">
+            📄 PDF por categoria
+          </button>
         </div>
       </div>
 
@@ -426,7 +438,10 @@ const Reports: React.FC<Props> = ({ sales, quotes, cashFlow, products, onUpdateQ
       )}
 
       {activeTab === "vendas" && (
-        <SalesReport quotes={qs} sales={ss} products={ps} fromDate={fromDate} toDate={toDate} />
+        <div className="space-y-6">
+          <SalesReport quotes={qs} sales={ss} products={ps} fromDate={fromDate} toDate={toDate} />
+          <OpenOrders quotes={qs} sales={ss} cashFlow={cf} />
+        </div>
       )}
 
       {activeTab === "producao" && (
@@ -559,7 +574,7 @@ const Reports: React.FC<Props> = ({ sales, quotes, cashFlow, products, onUpdateQ
               {bySector.map(r => (
                 <div key={r.sector}>
                   <div className="flex justify-between text-sm mb-1">
-                    <span className="font-semibold" style={{ color: SECTOR_COLORS[r.sector] }}>{r.sector}</span>
+                    <span className="font-semibold" style={{ color: SECTOR_COLORS[r.sector] }}>{SECTOR_NAMES[r.sector as Sector]}</span>
                     <div className="flex gap-4">
                       <span className="font-bold">{money(r.revenue)}</span>
                       <span className="text-gray-400 text-xs self-center">
@@ -728,7 +743,7 @@ const Reports: React.FC<Props> = ({ sales, quotes, cashFlow, products, onUpdateQ
                 <div key={r.sector} className="border rounded-xl p-4">
                   <div className="flex justify-between items-center mb-2">
                     <span className="font-semibold text-sm" style={{ color: SECTOR_COLORS[r.sector] }}>
-                      {r.sector}
+                      {SECTOR_NAMES[r.sector as Sector]}
                     </span>
                     <span className={`font-bold text-sm ${r.profit >= 0 ? "text-blue-600" : "text-red-600"}`}>
                       {money(r.profit)}

@@ -5,6 +5,7 @@ import { fetchAllClients } from "../../services/clientsServices";
 import { getAgendamentos, updateAgendamento, deleteAgendamento } from "../../services/agendaServices";
 import {
   AGENDA_SEGMENTS,
+  agendaSegmentLabel,
   AGENDA_SEGMENT_DOT_COLORS,
   formatDateToISO,
   sortAgendamentosByDateTime,
@@ -127,7 +128,7 @@ const AgendaPage: React.FC<AgendaPageProps> = () => {
               {AGENDA_SEGMENTS.map((seg) => (
                 <div key={seg} className="flex items-center gap-2">
                   <span className={`h-2.5 w-2.5 rounded-full ${AGENDA_SEGMENT_DOT_COLORS[seg]}`} />
-                  <span className="font-medium text-gray-600">{seg}</span>
+                  <span className="font-medium text-gray-600">{agendaSegmentLabel(seg)}</span>
                 </div>
               ))}
             </div>

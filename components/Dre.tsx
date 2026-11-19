@@ -7,6 +7,7 @@ import UnreliablePeriodBanner, { NotConferredTag } from "./common/UnreliablePeri
 import {
   Sector, SECTORS, SECTOR_COLORS, inferSector, parseItems, itemRevenue, itemCost, itemMaterialCost,
   cancelledQuoteIdsFrom, isCancelledSale, reliableStartOf, isPeriodUnreliable, timeToYmd,
+  previousComparableRange, SECTOR_LABELS,
 } from "../utils/salesReport";
 
 // ─── Helpers ────────────────────────────────────────────────
@@ -60,6 +61,9 @@ type Props = {
 
 type CatKey = string; // `${type}||${category}||${subcategory}`
 
+// Pedido que compõe uma linha da DRE (receita ou material de um setor).
+type DetailQuote = { quote: Quote; value: number; date?: string };
+
 const catKey = (type: string, category: string, subcategory: string) =>
   `${type}||${(category || "").trim()}||${(subcategory || "").trim()}`;
 
@@ -98,21 +102,30 @@ function buildDreGroups(entries: CashFlowEntry[], catMap: Map<CatKey, CashFlowCa
 const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote, onCashFlowChanged, fromDate, toDate }) => {
   const now = new Date();
   const [viewMode, setViewMode] = useState<"periodo" | "mensal">("periodo");
-  const [expandedGroup, setExpandedGroup] = useState<DreGroup | null>(null);
+  const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
   const [expandedSub, setExpandedSub] = useState<string | null>(null);
   const [showSemCustoList, setShowSemCustoList] = useState(false);
 
   const [categoriesDb, setCategoriesDb] = useState<CashFlowCategory[]>([]);
   const [settings, setSettings] = useState<CashFlowSettings>({});
+  // Sem o plano de contas nenhum lançamento do Caixa acha sua linha e a DRE
+  // inteira mostra zero — por isso avisa em vez de zerar calada.
+  const [planLoadFailed, setPlanLoadFailed] = useState(false);
+  const [planReloadKey, setPlanReloadKey] = useState(0);
 
   useEffect(() => {
     const load = async () => {
       const [catRes, setRes] = await Promise.all([getCashFlowCategories(), getCashFlowSettings()]);
-      if (catRes.ok) setCategoriesDb(catRes.data ?? []);
+      if (catRes.ok && (catRes.data ?? []).length > 0) {
+        setCategoriesDb(catRes.data ?? []);
+        setPlanLoadFailed(false);
+      } else {
+        setPlanLoadFailed(true);
+      }
       if (setRes.ok) setSettings(setRes.data ?? {});
     };
     load();
-  }, []);
+  }, [planReloadKey]);
 
   const catMap = useMemo(() => {
     const m = new Map<CatKey, CashFlowCategory>();
@@ -141,12 +154,26 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
     });
 
     const bySector: Record<Sector, number> = { VIDROS: 0, "ALUMÍNIO": 0, "MÁRMORE": 0, PORTÃO: 0 };
+    // Detalhe pra abrir a linha na DRE: quanto cada pedido somou em cada setor.
+    const revenueQuotesBySector: Record<Sector, DetailQuote[]> = { VIDROS: [], "ALUMÍNIO": [], "MÁRMORE": [], PORTÃO: [] };
     recognizedQuotes.forEach((q) => {
+      const perSector: Partial<Record<Sector, number>> = {};
       parseItems((q as any).items).forEach((item: any) => {
         // item.price já é o total da linha (unitário × quantidade).
-        bySector[inferSector(item, byId)] += itemRevenue(item);
+        const sec = inferSector(item, byId);
+        const v = itemRevenue(item);
+        bySector[sec] += v;
+        perSector[sec] = (perSector[sec] || 0) + v;
+      });
+      (Object.entries(perSector) as [Sector, number][]).forEach(([sec, v]) => {
+        if (v) revenueQuotesBySector[sec].push({ quote: q, value: v, date: (q as any)[recognitionField] });
       });
     });
+    const extrasDetail = {
+      frete: recognizedQuotes.reduce((s, q) => s + toNum((q as any).freight), 0),
+      instalacao: recognizedQuotes.reduce((s, q) => s + toNum((q as any).installation), 0),
+      diferenca: recognizedQuotes.reduce((s, q) => s + toNum((q as any).priceDifference), 0),
+    };
     const revenueFromQuoteItems = SECTORS.reduce((s, sec) => s + bySector[sec], 0);
     const revenueExtras = recognizedQuotes.reduce(
       (s, q) => s + toNum((q as any).freight) + toNum((q as any).installation) + toNum((q as any).priceDifference),
@@ -179,13 +206,21 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
     const cfSaidaForDre = useBudgetedMaterial ? cfSaidaInPeriod.filter((e) => !isCompraMercadorias(e)) : cfSaidaInPeriod;
     const materialAplicadoBySector: Record<Sector, number> = { VIDROS: 0, "ALUMÍNIO": 0, "MÁRMORE": 0, PORTÃO: 0 };
     const pedidosSemCustoOrcado: Quote[] = [];
+    const materialQuotesBySector: Record<Sector, DetailQuote[]> = { VIDROS: [], "ALUMÍNIO": [], "MÁRMORE": [], PORTÃO: [] };
     materialQuotes.forEach((q) => {
       let quoteCost = 0;
+      const perSector: Partial<Record<Sector, number>> = {};
       parseItems((q as any).items).forEach((item: any) => {
         // Só a parte de material — a mão de obra do custo orçado já está
         // nos salários (Despesas com Pessoal); somar aqui contava duas vezes.
-        materialAplicadoBySector[inferSector(item, byId)] += itemMaterialCost(item);
+        const sec = inferSector(item, byId);
+        const m = itemMaterialCost(item);
+        materialAplicadoBySector[sec] += m;
+        perSector[sec] = (perSector[sec] || 0) + m;
         quoteCost += itemCost(item);
+      });
+      (Object.entries(perSector) as [Sector, number][]).forEach(([sec, v]) => {
+        if (v) materialQuotesBySector[sec].push({ quote: q, value: v, date: (q as any).deliveredAt });
       });
       if (quoteCost === 0) pedidosSemCustoOrcado.push(q);
     });
@@ -235,6 +270,7 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
       entradaGroups, saidaGroups, recebidoVendas, unmappedAll, recognizedQuotesCount: recognizedQuotes.length,
       materialMode, useBudgetedMaterial, materialAplicadoBySector, materialAplicadoTotal, comprasMercadorias,
       pedidosSemCustoOrcado, receitaPedidosSemCusto,
+      revenueQuotesBySector, extrasDetail, materialQuotesBySector,
     };
   };
 
@@ -242,11 +278,16 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
   const toT = ymdToTime(toDate);
   const current = useMemo(() => buildPeriod(fromT, toT), [fromT, toT, qs, cf, catMap, byId, recognitionField, cancelledQuoteIds]);
 
-  const prevFromT = fromT - daysBetween(fromT, toT) * 86400000;
+  const prevRange = useMemo(
+    () => (Number.isNaN(fromT) || Number.isNaN(toT) ? null : previousComparableRange(timeToYmd(fromT), timeToYmd(toT))),
+    [fromT, toT]
+  );
+  const prevFromT = prevRange ? ymdToTime(prevRange.from) : fromT;
   const prevPeriod = useMemo(() => {
-    const prevToT = fromT - 86400000;
+    const prevToT = prevRange ? ymdToTime(prevRange.to) : fromT - 86400000;
     return buildPeriod(prevFromT, prevToT);
   }, [fromT, toT, qs, cf, catMap, byId, recognitionField, cancelledQuoteIds]);
+  const prevLabel = prevRange ? `${formatBR(prevRange.from).slice(0, 5)} a ${formatBR(prevRange.to)}` : "período anterior";
   // Só compara quando o período anterior inteiro é posterior ao início dos
   // dados confiáveis (Configurações).
   const prevReliable = !isPeriodUnreliable(timeToYmd(prevFromT), reliableStart);
@@ -270,16 +311,16 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
       list.push({ type: "danger", msg: `Margem líquida abaixo da meta: ${pct(margemLiquidaPctLocal)} (meta: ${settings.targetNetMargin}%).` });
     }
     if (expenseGrowth !== null && expenseGrowth > 20) {
-      list.push({ type: "warning", msg: `Despesas subiram ${pct(expenseGrowth)} em relação ao período anterior.` });
+      list.push({ type: "warning", msg: `Despesas subiram ${pct(expenseGrowth)} em relação ao mesmo período anterior (${prevLabel}).` });
     }
     if (revenueGrowth !== null && revenueGrowth < -10) {
-      list.push({ type: "warning", msg: `Faturamento caiu ${pct(Math.abs(revenueGrowth))} em relação ao período anterior.` });
+      list.push({ type: "warning", msg: `Faturamento caiu ${pct(Math.abs(revenueGrowth))} em relação ao mesmo período anterior (${prevLabel}).` });
     }
     if (current.receitaBruta > 0 && despesasTotais / current.receitaBruta > 0.85) {
       list.push({ type: "warning", msg: `Despesas representam ${pct((despesasTotais / current.receitaBruta) * 100)} da receita bruta. Ideal: abaixo de 85%.` });
     }
     return list;
-  }, [current, prevPeriod, prevReliable, settings.targetNetMargin]);
+  }, [current, prevPeriod, prevReliable, settings.targetNetMargin, prevLabel]);
 
   // Compras x Material aplicado — acumulado dos últimos 3 meses (fixo, não
   // segue o filtro de período escolhido acima).
@@ -287,53 +328,6 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
     const from3 = new Date(now.getFullYear(), now.getMonth() - 2, 1).getTime();
     return buildPeriod(from3, now.getTime());
   }, [qs, cf, catMap, byId, recognitionField, settings.materialCostMode, cancelledQuoteIds]);
-
-  const [pedidosClienteFilter, setPedidosClienteFilter] = useState("");
-  const [pedidosDaysFilter, setPedidosDaysFilter] = useState<"todos" | "0-30" | "31-60" | "61-90" | "90+">("todos");
-
-  const todayStr = toISO(now);
-
-  // Pedidos ainda em andamento: aguardando entrega ou entregues com saldo a
-  // receber. Fica de fora: venda cancelada em Vendas (o orçamento continua
-  // "Aprovado", só a venda é marcada Cancelado), venda concluída e pedido
-  // entregue que já foi pago por inteiro (na prática, concluído).
-  const pedidosEmAbertoAll = useMemo(() => {
-    return qs
-      .filter((q) => q.status === "Aprovado" && !q.saleCompleted && !cancelledQuoteIds.has(String(q.id)))
-      .map((q) => {
-        const recebido = cf
-          .filter((e) => e.type === "Entrada" && !e.isTransfer && String(e.orcamentoId) === String(q.id))
-          .reduce((s, e) => s + toNum(e.amount), 0);
-        const approvalT = ymdToTime((q as any).approvedAt) || ymdToTime((q as any).date);
-        const days = Number.isNaN(approvalT) ? 0 : Math.max(0, Math.round((Date.now() - approvalT) / 86400000));
-        const totalPrice = toNum(q.totalPrice);
-        const pctRecebido = totalPrice > 0 ? (recebido / totalPrice) * 100 : 0;
-        const deliveryDate = (q as any).deliveryDate || "";
-        const isLate = Boolean(deliveryDate) && deliveryDate < todayStr;
-        return {
-          id: q.id, quoteNumber: q.quoteNumber, customerName: q.customerName,
-          approvalDate: (q as any).approvedAt || q.date, totalPrice,
-          recebido, days, pctRecebido, deliveryDate, isLate,
-          contactLog: q.contactLog,
-          entregue: Boolean((q as any).deliveredAt),
-        };
-      })
-      .filter((p) => !(p.entregue && p.recebido >= p.totalPrice - 0.005))
-      .sort((a, b) => b.days - a.days);
-  }, [qs, cf, todayStr, cancelledQuoteIds]);
-
-  const pedidosEmAberto = useMemo(() => {
-    const term = pedidosClienteFilter.trim().toLowerCase();
-    return pedidosEmAbertoAll.filter((p) => {
-      if (term && !p.customerName.toLowerCase().includes(term)) return false;
-      if (pedidosDaysFilter === "0-30" && !(p.days <= 30)) return false;
-      if (pedidosDaysFilter === "31-60" && !(p.days >= 31 && p.days <= 60)) return false;
-      if (pedidosDaysFilter === "61-90" && !(p.days >= 61 && p.days <= 90)) return false;
-      if (pedidosDaysFilter === "90+" && !(p.days > 90)) return false;
-      return true;
-    });
-  }, [pedidosEmAbertoAll, pedidosClienteFilter, pedidosDaysFilter]);
-  const totalRecebidoAberto = pedidosEmAberto.reduce((s, p) => s + p.recebido, 0);
 
   const margemPorSetorEstimada = useMemo(() => {
     const base: Record<Sector, { revenue: number; cost: number }> = {
@@ -463,11 +457,328 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
     win.document.close();
   };
 
+  // ── Detalhe de cada linha da DRE (abre ao clicar) ──────────────────────
+  // Cada linha mostra: de onde vem o valor (subcategorias, setores, pedidos),
+  // quantos lançamentos, % da linha, % da receita bruta e a variação contra
+  // o período anterior equivalente. Clicando num item, abre os lançamentos
+  // ou os pedidos que o compõem.
+  type DetailRow = {
+    key: string;
+    label: string;
+    value: number;
+    count?: number;
+    prev?: number;
+    children?: React.ReactNode;
+  };
+
+  const toggleSub = (key: string) => setExpandedSub(expandedSub === key ? null : key);
+
+  const Variation = ({ curr, prev, higherIsBetter }: { curr: number; prev?: number; higherIsBetter: boolean }) => {
+    if (!prevReliable || prev === undefined) return <span className="text-gray-300">—</span>;
+    if (prev === 0 && curr === 0) return <span className="text-gray-300">—</span>;
+    const v = varPct(curr, prev);
+    if (Math.abs(v) < 0.05) return <span className="text-gray-400">=</span>;
+    const good = higherIsBetter ? v > 0 : v < 0;
+    return (
+      <span className={good ? "text-green-600" : "text-red-600"} title={`Período anterior (${prevLabel}): ${money(prev)}`}>
+        {v > 0 ? "▲" : "▼"} {pct(Math.abs(v))}
+      </span>
+    );
+  };
+
+  const EntriesTable = ({ entries }: { entries: CashFlowEntry[] }) => (
+    <table className="w-full text-xs my-1">
+      <thead>
+        <tr className="text-gray-400">
+          <th className="text-left font-medium py-1 pr-2 w-24">Data</th>
+          <th className="text-left font-medium py-1 pr-2">Descrição</th>
+          <th className="text-left font-medium py-1 pr-2 hidden md:table-cell">Categoria</th>
+          <th className="text-left font-medium py-1 pr-2 hidden md:table-cell">Pagamento</th>
+          <th className="text-right font-medium py-1">Valor</th>
+        </tr>
+      </thead>
+      <tbody>
+        {[...entries]
+          .sort((a, b) => toNum(b.amount) - toNum(a.amount))
+          .map((e) => (
+            <tr key={e.id} className="border-t border-gray-100 text-gray-600">
+              <td className="py-1 pr-2 whitespace-nowrap">
+                {formatBR(e.competenciaDate || e.date)}
+                {e.competenciaDate && e.competenciaDate !== e.date && (
+                  <span className="block text-[10px] text-gray-400">pago {formatBR(e.date)}</span>
+                )}
+              </td>
+              <td className="py-1 pr-2">{e.description || "-"}</td>
+              <td className="py-1 pr-2 hidden md:table-cell">{e.category || "-"}</td>
+              <td className="py-1 pr-2 hidden md:table-cell">
+                {e.paymentMethod || "-"}
+                {e.installments ? ` (${e.installments}x)` : ""}
+              </td>
+              <td className="py-1 text-right font-semibold text-gray-700 whitespace-nowrap">{money(toNum(e.amount))}</td>
+            </tr>
+          ))}
+      </tbody>
+    </table>
+  );
+
+  const QuotesTable = ({ list }: { list: DetailQuote[] }) => (
+    <table className="w-full text-xs my-1">
+      <thead>
+        <tr className="text-gray-400">
+          <th className="text-left font-medium py-1 pr-2 w-24">Data</th>
+          <th className="text-left font-medium py-1 pr-2">Pedido / cliente</th>
+          <th className="text-right font-medium py-1 pr-2 hidden md:table-cell">Total do pedido</th>
+          <th className="text-right font-medium py-1">Nesta linha</th>
+        </tr>
+      </thead>
+      <tbody>
+        {[...list]
+          .sort((a, b) => b.value - a.value)
+          .map((d) => (
+            <tr key={String(d.quote.id)} className="border-t border-gray-100 text-gray-600">
+              <td className="py-1 pr-2 whitespace-nowrap">{formatBR(d.date)}</td>
+              <td className="py-1 pr-2">
+                Nº {d.quote.quoteNumber ?? d.quote.id} — {d.quote.customerName || "-"}
+              </td>
+              <td className="py-1 pr-2 text-right hidden md:table-cell">{money(toNum((d.quote as any).totalPrice))}</td>
+              <td className="py-1 text-right font-semibold text-gray-700 whitespace-nowrap">{money(d.value)}</td>
+            </tr>
+          ))}
+      </tbody>
+    </table>
+  );
+
+  const DetailSection = ({
+    title, note, rows, lineTotal, higherIsBetter, countLabel = "lanç.",
+  }: {
+    title?: string;
+    note?: string;
+    rows: DetailRow[];
+    lineTotal: number;
+    higherIsBetter: boolean;
+    countLabel?: string;
+  }) => {
+    const visible = rows.filter((r) => Math.abs(r.value) > 0.004 || Math.abs(r.prev || 0) > 0.004);
+    return (
+      <div className="mb-2">
+        {title && <p className="text-[11px] font-bold uppercase text-gray-500 pt-2 pb-1 pl-6">{title}</p>}
+        {note && <p className="text-[11px] text-gray-400 pl-6 pb-1">{note}</p>}
+        {visible.length === 0 ? (
+          <p className="text-xs text-gray-400 pl-6 py-1">Nada lançado no período.</p>
+        ) : (
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="text-gray-400">
+                <th className="text-left font-medium py-1 pl-6">Item</th>
+                <th className="text-right font-medium py-1 px-2 w-16">Qtd</th>
+                <th className="text-right font-medium py-1 px-2 w-28">Valor</th>
+                <th className="text-right font-medium py-1 px-2 w-20 hidden sm:table-cell">% linha</th>
+                <th className="text-right font-medium py-1 px-2 w-20 hidden sm:table-cell">% receita</th>
+                <th className="text-right font-medium py-1 px-2 w-24" title={`Comparado com ${prevLabel}`}>vs anterior</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...visible]
+                .sort((a, b) => Math.abs(b.value) - Math.abs(a.value))
+                .map((r) => {
+                  const open = expandedSub === r.key;
+                  const share = lineTotal ? (r.value / lineTotal) * 100 : 0;
+                  return (
+                    <React.Fragment key={r.key}>
+                      <tr
+                        className={`border-t border-gray-100 ${r.children ? "cursor-pointer hover:bg-white" : ""}`}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          if (r.children) toggleSub(r.key);
+                        }}
+                      >
+                        <td className="py-1.5 pl-6 text-gray-700">
+                          {r.children && <span className="text-gray-400 mr-1">{open ? "▾" : "▸"}</span>}
+                          {r.label}
+                          <div className="h-1 mt-1 rounded bg-gray-200 max-w-[220px]">
+                            <div
+                              className="h-1 rounded bg-primary-400"
+                              style={{ width: `${Math.min(100, Math.max(0, share))}%` }}
+                            />
+                          </div>
+                        </td>
+                        <td className="py-1.5 px-2 text-right text-gray-500">
+                          {r.count !== undefined ? `${r.count} ${countLabel}` : ""}
+                        </td>
+                        <td className="py-1.5 px-2 text-right font-semibold text-gray-800 whitespace-nowrap">{money(r.value)}</td>
+                        <td className="py-1.5 px-2 text-right text-gray-500 hidden sm:table-cell">{pct(share)}</td>
+                        <td className="py-1.5 px-2 text-right text-gray-500 hidden sm:table-cell">{pctOfRevenue(r.value)}</td>
+                        <td className="py-1.5 px-2 text-right whitespace-nowrap">
+                          <Variation curr={r.value} prev={r.prev} higherIsBetter={higherIsBetter} />
+                        </td>
+                      </tr>
+                      {open && r.children && (
+                        <tr>
+                          <td colSpan={6} className="pl-10 pr-2 pb-2 bg-white">
+                            {r.children}
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    );
+  };
+
+  // Subcategorias de um grupo de lançamentos do Caixa.
+  const cashRows = (
+    group: DreGroup,
+    side: "entrada" | "saida",
+    opts: { only?: string[]; exclude?: string[] } = {}
+  ): DetailRow[] => {
+    const pick = (p: typeof current) => (side === "entrada" ? p.entradaGroups : p.saidaGroups).get(group);
+    const curr = pick(current);
+    const prev = pick(prevPeriod);
+    const keep = (sub: string) =>
+      (!opts.only || opts.only.includes(sub)) && !(opts.exclude || []).includes(sub);
+    const subs = new Set<string>([
+      ...(curr ? (Array.from(curr.bySub.keys()) as string[]) : []),
+      ...(prev ? (Array.from(prev.bySub.keys()) as string[]) : []),
+    ]);
+    return Array.from(subs)
+      .filter(keep)
+      .map((sub) => {
+        const data = curr?.bySub.get(sub);
+        return {
+          key: `${group}-${side}-${sub}`,
+          label: sub,
+          value: data?.amount || 0,
+          count: data?.entries.length || 0,
+          prev: prev?.bySub.get(sub)?.amount || 0,
+          children: data && data.entries.length > 0 ? <EntriesTable entries={data.entries} /> : undefined,
+        };
+      });
+  };
+
+  const sectorRows = (
+    prefix: string,
+    values: Record<Sector, number>,
+    prevValues: Record<Sector, number>,
+    quotesBySector: Record<Sector, DetailQuote[]>
+  ): DetailRow[] =>
+    SECTORS.map((sec) => ({
+      key: `${prefix}-${sec}`,
+      label: SECTOR_LABELS[sec],
+      value: values[sec] || 0,
+      count: quotesBySector[sec].length,
+      prev: prevValues[sec] || 0,
+      children: quotesBySector[sec].length > 0 ? <QuotesTable list={quotesBySector[sec]} /> : undefined,
+    }));
+
+  const renderDetail = (id: string, lineValue: number) => {
+    const total = Math.abs(lineValue);
+    switch (id) {
+      case "RECEITA_BRUTA": {
+        const caixa = cashRows("RECEITA_BRUTA", "entrada");
+        return (
+          <>
+            <DetailSection
+              title={`Pedidos por setor (${current.recognizedQuotesCount} pedido(s) reconhecido(s))`}
+              note={
+                recognitionField === "approvedAt"
+                  ? "Pedidos aprovados no período (regra de Configurações → Plano de Contas)."
+                  : "Pedidos entregues/concluídos no período (regra de Configurações → Plano de Contas)."
+              }
+              rows={sectorRows("rb", current.bySector, prevPeriod.bySector, current.revenueQuotesBySector)}
+              lineTotal={total}
+              higherIsBetter
+              countLabel="ped."
+            />
+            <DetailSection
+              title="Extras cobrados nos pedidos"
+              rows={[
+                { key: "rb-frete", label: "Frete", value: current.extrasDetail.frete, prev: prevPeriod.extrasDetail.frete },
+                { key: "rb-inst", label: "Instalação", value: current.extrasDetail.instalacao, prev: prevPeriod.extrasDetail.instalacao },
+                { key: "rb-dif", label: "Diferença de orçamento", value: current.extrasDetail.diferenca, prev: prevPeriod.extrasDetail.diferenca },
+              ]}
+              lineTotal={total}
+              higherIsBetter
+            />
+            {caixa.some((r) => r.value || r.prev) && (
+              <DetailSection
+                title="Entradas no Caixa sem pedido vinculado"
+                rows={caixa}
+                lineTotal={total}
+                higherIsBetter
+              />
+            )}
+          </>
+        );
+      }
+      case "DEVOLUCOES":
+        return (
+          <DetailSection
+            note="Devoluções registradas em Finanças do Pedido → Registrar devolução."
+            rows={cashRows("DEDUCOES", "saida", { only: ["devoluções de vendas"] })}
+            lineTotal={total}
+            higherIsBetter={false}
+          />
+        );
+      case "DEDUCOES":
+        return (
+          <DetailSection
+            rows={cashRows("DEDUCOES", "saida", { exclude: ["devoluções de vendas"] })}
+            lineTotal={total}
+            higherIsBetter={false}
+          />
+        );
+      case "CUSTO_DIRETO":
+        return (
+          <>
+            {current.useBudgetedMaterial ? (
+              <DetailSection
+                title="Material aplicado — custo orçado dos pedidos concluídos"
+                note={`"Compra de mercadorias" do Caixa (${money(current.comprasMercadorias)}) fica fora da DRE neste modo — continua na DFC.`}
+                rows={sectorRows(
+                  "cd",
+                  current.materialAplicadoBySector,
+                  prevPeriod.materialAplicadoBySector,
+                  current.materialQuotesBySector
+                )}
+                lineTotal={total}
+                higherIsBetter={false}
+                countLabel="ped."
+              />
+            ) : (
+              <p className="text-[11px] text-gray-400 pl-6 pt-2">
+                Material entra pelas compras lançadas no Caixa (modo de custo pelo Caixa ou sem pedidos concluídos no período).
+              </p>
+            )}
+            <DetailSection
+              title="Lançamentos do Caixa"
+              rows={cashRows("CUSTO_DIRETO", "saida")}
+              lineTotal={total}
+              higherIsBetter={false}
+            />
+          </>
+        );
+      case "OUTRAS_RECEITAS":
+        return <DetailSection rows={cashRows("OUTRAS_RECEITAS", "entrada")} lineTotal={total} higherIsBetter />;
+      case "RESULTADO_FINANCEIRO":
+        return (
+          <>
+            <DetailSection title="Receitas financeiras" rows={cashRows("RESULTADO_FINANCEIRO", "entrada")} lineTotal={total} higherIsBetter />
+            <DetailSection title="Despesas financeiras" rows={cashRows("RESULTADO_FINANCEIRO", "saida")} lineTotal={total} higherIsBetter={false} />
+          </>
+        );
+      default:
+        return <DetailSection rows={cashRows(id as DreGroup, "saida")} lineTotal={total} higherIsBetter={false} />;
+    }
+  };
+
   const Row = ({
     label, value, group, isSubtotal, indent,
-  }: { label: string; value: number; group?: DreGroup; isSubtotal?: boolean; indent?: boolean }) => {
-    const isExpanded = group && expandedGroup === group;
-    const groupData = group ? (current.entradaGroups.get(group) || current.saidaGroups.get(group)) : undefined;
+  }: { label: string; value: number; group?: string; isSubtotal?: boolean; indent?: boolean }) => {
+    const isExpanded = Boolean(group) && expandedGroup === group;
     return (
       <>
         <tr
@@ -481,32 +792,10 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
           <td className={`py-2 px-3 text-right ${value < 0 ? "text-red-600" : ""}`}>{money(value)}</td>
           <td className="py-2 px-3 text-right text-gray-400 text-xs">{pctOfRevenue(value)}</td>
         </tr>
-        {isExpanded && groupData && (
+        {isExpanded && group && (
           <tr>
-            <td colSpan={3} className="bg-gray-50 px-3 pb-2">
-              {Array.from(groupData.bySub.entries())
-                .sort((a, b) => b[1].amount - a[1].amount)
-                .map(([sub, data]) => (
-                  <div key={sub}>
-                    <div
-                      className="flex justify-between text-xs py-1 pl-6 cursor-pointer hover:text-primary-600"
-                      onClick={(ev) => { ev.stopPropagation(); setExpandedSub(expandedSub === `${group}-${sub}` ? null : `${group}-${sub}`); }}
-                    >
-                      <span>{sub}</span>
-                      <span className="font-semibold">{money(data.amount)}</span>
-                    </div>
-                    {expandedSub === `${group}-${sub}` && (
-                      <div className="pl-10 pb-1">
-                        {data.entries.map((e) => (
-                          <div key={e.id} className="flex justify-between text-xs text-gray-500 py-0.5">
-                            <span>{formatBR(e.competenciaDate || e.date)} — {e.description || "-"}</span>
-                            <span>{money(toNum(e.amount))}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
+            <td colSpan={3} className="bg-gray-50 px-3 pb-2 font-normal">
+              {renderDetail(group, value)}
             </td>
           </tr>
         )}
@@ -626,7 +915,7 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
             <div className="space-y-2">
               {SECTORS.map((s) => (
                 <div key={s} className="flex justify-between text-sm">
-                  <span style={{ color: SECTOR_COLORS[s] }} className="font-semibold">{s}</span>
+                  <span style={{ color: SECTOR_COLORS[s] }} className="font-semibold">{SECTOR_LABELS[s]}</span>
                   <span className="font-bold">{money(current.bySector[s])}</span>
                 </div>
               ))}
@@ -724,7 +1013,7 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
               <div className="space-y-2">
                 {SECTORS.map((s) => (
                   <div key={s} className="flex justify-between text-sm">
-                    <span style={{ color: SECTOR_COLORS[s] }} className="font-semibold">{s}</span>
+                    <span style={{ color: SECTOR_COLORS[s] }} className="font-semibold">{SECTOR_LABELS[s]}</span>
                     <span className="font-bold">{money(current.materialAplicadoBySector[s])}</span>
                   </div>
                 ))}
@@ -764,6 +1053,18 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
           {/* Estrutura da DRE */}
           <div className="bg-white rounded-xl p-5 shadow-sm overflow-x-auto">
             <h3 className="font-semibold text-gray-700 mb-3">Estrutura</h3>
+            {planLoadFailed && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+                <span>O plano de contas não carregou — os lançamentos do Caixa estão aparecendo como zero.</span>
+                <button
+                  type="button"
+                  onClick={() => setPlanReloadKey((k) => k + 1)}
+                  className="rounded-md bg-amber-600 px-3 py-1 text-xs font-semibold text-white hover:bg-amber-700"
+                >
+                  Tentar de novo
+                </button>
+              </div>
+            )}
             <table className="w-full text-sm">
               <thead>
                 <tr className="text-xs text-gray-400 border-b">
@@ -773,8 +1074,8 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
                 </tr>
               </thead>
               <tbody>
-                <Row label="RECEITA BRUTA" value={current.receitaBruta} isSubtotal />
-                <Row label="(-) Devoluções de vendas" value={-current.devolucoes} indent />
+                <Row label="RECEITA BRUTA" value={current.receitaBruta} group="RECEITA_BRUTA" isSubtotal />
+                <Row label="(-) Devoluções de vendas" value={-current.devolucoes} group="DEVOLUCOES" indent />
                 <Row label="(-) Deduções" value={-(current.deducoes - current.devolucoes)} group="DEDUCOES" indent />
                 <Row label="= RECEITA LÍQUIDA" value={current.receitaLiquida} isSubtotal />
                 <Row label="(-) Custo Direto" value={-current.custoDireto} group="CUSTO_DIRETO" indent />
@@ -828,74 +1129,6 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
             </div>
           </div>
 
-          {/* Pedidos em aberto */}
-          <div className="bg-white rounded-xl p-5 shadow-sm overflow-x-auto">
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-              <div>
-                <h3 className="font-semibold text-gray-700">Pedidos em Aberto (aguardando entrega ou pagamento)</h3>
-                <p className="text-xs text-gray-500">{pedidosEmAberto.length} pedido(s) — total já recebido: {money(totalRecebidoAberto)}</p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <input
-                  type="text"
-                  placeholder="Filtrar por cliente..."
-                  value={pedidosClienteFilter}
-                  onChange={(e) => setPedidosClienteFilter(e.target.value)}
-                  className="border rounded-lg px-2 py-1 text-sm"
-                />
-                <select value={pedidosDaysFilter} onChange={(e) => setPedidosDaysFilter(e.target.value as any)} className="border rounded-lg px-2 py-1 text-sm">
-                  <option value="todos">Todos os dias em aberto</option>
-                  <option value="0-30">Até 30 dias</option>
-                  <option value="31-60">31–60 dias</option>
-                  <option value="61-90">61–90 dias</option>
-                  <option value="90+">Mais de 90 dias</option>
-                </select>
-              </div>
-            </div>
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="text-xs text-gray-400 border-b">
-                  <th className="text-left py-1 px-2">Nº</th>
-                  <th className="text-left py-1 px-2">Cliente</th>
-                  <th className="text-left py-1 px-2">Situação</th>
-                  <th className="text-left py-1 px-2">Aprovado em</th>
-                  <th className="text-left py-1 px-2">Prazo prometido</th>
-                  <th className="text-right py-1 px-2">Valor total</th>
-                  <th className="text-right py-1 px-2">Recebido</th>
-                  <th className="text-right py-1 px-2">% recebido</th>
-                  <th className="text-right py-1 px-2">Dias em aberto</th>
-                </tr>
-              </thead>
-              <tbody>
-                {pedidosEmAberto.map((p) => (
-                  <tr key={p.id} className={p.pctRecebido > 100 ? "bg-red-50" : p.pctRecebido === 0 ? "bg-orange-50" : p.pctRecebido >= 100 ? "bg-blue-50" : p.days > 30 ? "bg-yellow-50" : ""}>
-                    <td className="py-1.5 px-2">{p.quoteNumber ?? p.id}</td>
-                    <td className="py-1.5 px-2">{p.customerName}</td>
-                    <td className="py-1.5 px-2 whitespace-nowrap">
-                      {p.entregue
-                        ? <span className="px-2 py-0.5 text-xs rounded-full border bg-orange-50 text-orange-700 border-orange-200">Entregue – a receber</span>
-                        : <span className="px-2 py-0.5 text-xs rounded-full border bg-amber-50 text-amber-700 border-amber-200">Aguardando entrega</span>}
-                    </td>
-                    <td className="py-1.5 px-2">{formatBR(p.approvalDate)}</td>
-                    <td className={`py-1.5 px-2 ${p.isLate && !p.entregue ? "text-red-600 font-semibold" : ""}`}>{p.deliveryDate ? formatBR(p.deliveryDate) : "-"}</td>
-                    <td className="py-1.5 px-2 text-right">{money(p.totalPrice)}</td>
-                    <td className="py-1.5 px-2 text-right">{money(p.recebido)}</td>
-                    <td className={`py-1.5 px-2 text-right font-semibold ${p.pctRecebido > 100 ? "text-red-600" : p.pctRecebido === 0 ? "text-orange-600" : ""}`} title={
-                      p.pctRecebido > 100 ? "Recebido maior que o valor da venda — verificar crédito do cliente ou vínculo errado" :
-                      p.pctRecebido === 0 ? "Em produção sem sinal registrado" : undefined
-                    }>
-                      {pct(p.pctRecebido)}
-                    </td>
-                    <td className="py-1.5 px-2 text-right font-semibold">{p.days}</td>
-                  </tr>
-                ))}
-                {pedidosEmAberto.length === 0 && (
-                  <tr><td colSpan={9} className="text-center text-gray-400 py-4">Nenhum pedido em aberto.</td></tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-
           {/* Margem bruta estimada por setor */}
           <div className="bg-white rounded-xl p-5 shadow-sm">
             <h3 className="font-semibold text-gray-700 mb-1">Margem Bruta Estimada por Setor</h3>
@@ -904,7 +1137,7 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
               {margemPorSetorEstimada.map((r) => (
                 <div key={r.sector} className="border rounded-lg p-3">
                   <div className="flex justify-between items-center mb-1">
-                    <span className="font-semibold text-sm" style={{ color: SECTOR_COLORS[r.sector] }}>{r.sector}</span>
+                    <span className="font-semibold text-sm" style={{ color: SECTOR_COLORS[r.sector] }}>{SECTOR_LABELS[r.sector]}</span>
                     <span className={`font-bold text-sm ${r.margin >= 0 ? "text-blue-600" : "text-red-600"}`}>{pct(r.margin)}</span>
                   </div>
                   <div className="grid grid-cols-2 text-xs gap-2">

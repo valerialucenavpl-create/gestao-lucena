@@ -122,8 +122,11 @@ const ProductionReport: React.FC<Props> = ({ quotes, sales, cashFlow, products, 
         </div>
         <div className="bg-white rounded-xl p-4 shadow-sm border-l-4 border-red-600">
           <p className="text-xs font-semibold text-gray-500 uppercase">Atrasados agora</p>
-          <p className="text-2xl font-bold text-red-700 mt-1">{late.length}</p>
-          <p className="text-xs text-gray-400">atraso médio {days(total.openAvgDelay)}</p>
+          <p className="text-2xl font-bold text-red-700 mt-1">{late.filter((o) => !o.byClient).length}</p>
+          <p className="text-xs text-gray-400">
+            atraso médio {days(total.openAvgDelay)}
+            {late.some((o) => o.byClient) && <> · + {late.filter((o) => o.byClient).length} por conta do cliente</>}
+          </p>
         </div>
         <div className="bg-white rounded-xl p-4 shadow-sm border-l-4 border-amber-500">
           <p className="text-xs font-semibold text-gray-500 uppercase">Gargalo</p>
@@ -163,7 +166,7 @@ const ProductionReport: React.FC<Props> = ({ quotes, sales, cashFlow, products, 
       {/* Atrasados */}
       <Section
         title={`Pedidos atrasados (${late.length})`}
-        subtitle={`Vendas em "Aguardando" com prazo prometido vencido em ${formatBR(today)} — não depende do período escolhido.`}
+        subtitle={`Vendas em "Aguardando" com prazo prometido vencido em ${formatBR(today)} — não depende do período escolhido. Os marcados "por conta do cliente" (ex.: obra não pronta) não entram nos indicadores de atraso.`}
       >
         <div className="overflow-x-auto max-h-[480px] overflow-y-auto">
           <table className="w-full text-sm">
@@ -180,18 +183,24 @@ const ProductionReport: React.FC<Props> = ({ quotes, sales, cashFlow, products, 
             <tbody>
               {late.map((o) => {
                 const oldOrder = ymd(o.quote.approvedAt || o.quote.date) < reliableStart;
+                const muted = oldOrder || o.byClient;
                 return (
-                  <tr key={o.quote.id} className={`border-b border-gray-50 ${oldOrder ? "text-gray-400" : ""}`}>
+                  <tr key={o.quote.id} className={`border-b border-gray-50 ${muted ? "text-gray-400" : ""}`}>
                     <td className="py-1.5 px-2">{o.quote.quoteNumber ?? o.quote.id}</td>
                     <td className="py-1.5 px-2">
                       {o.quote.customerName}
                       {oldOrder && <span className="ml-2 text-[10px] uppercase">aprovado antes de {formatBR(reliableStart)}</span>}
+                      {o.byClient && (
+                        <span className="ml-2 text-[10px] font-semibold uppercase text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
+                          por conta do cliente{o.quote.delayByClientReason ? `: ${o.quote.delayByClientReason}` : ""}
+                        </span>
+                      )}
                     </td>
                     <td className="py-1.5 px-2 whitespace-nowrap">
                       {o.sectors.map((s) => <span key={s} className="mr-2" style={{ color: oldOrder ? undefined : SECTOR_COLORS[s] }}>{SECTOR_LABELS[s]}</span>)}
                     </td>
                     <td className="py-1.5 px-2">{formatBR(o.promised)}</td>
-                    <td className={`py-1.5 px-2 text-right font-semibold ${oldOrder ? "" : "text-red-600"}`}>{o.daysLate}</td>
+                    <td className={`py-1.5 px-2 text-right font-semibold ${muted ? "" : "text-red-600"}`}>{o.daysLate}</td>
                     <td className="py-1.5 px-2 text-right">{pct(o.pctReceived)}</td>
                   </tr>
                 );

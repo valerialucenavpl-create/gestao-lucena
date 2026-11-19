@@ -37,6 +37,9 @@ export const isAwaiting = (q: Quote, cancelledIds: Set<string>) =>
 
 export type LateOrder = {
   quote: Quote; sectors: Sector[]; promised: string; daysLate: number; pctReceived: number; received: number;
+  // Atraso por conta do cliente (obra não pronta etc.) — aparece na lista,
+  // mas não conta nos indicadores de atraso da empresa.
+  byClient: boolean;
 };
 
 export const lateOrders = (
@@ -53,6 +56,7 @@ export const lateOrders = (
         daysLate: daysBetween(q.deliveryDate, today) ?? 0,
         received: rec,
         pctReceived: toNum(q.totalPrice) > 0 ? (rec / toNum(q.totalPrice)) * 100 : 0,
+        byClient: Boolean(q.delayByClient),
       };
     })
     .sort((a, b) => b.daysLate - a.daysLate);
@@ -82,7 +86,8 @@ export const deadlineStats = (delivered: Quote[], openLate: LateOrder[]): Deadli
     const a = daysBetween(q.approvedAt || q.date, q.deliveredAt);
     if (p != null && p >= 0) promised.push(p);
     if (a != null && a >= 0) actual.push(a);
-    if (ymd(q.deliveryDate)) {
+    // Entregue com atraso por conta do cliente: fica fora do "% no prazo".
+    if (ymd(q.deliveryDate) && !q.delayByClient) {
       withDeadline += 1;
       const d = daysBetween(q.deliveryDate, q.deliveredAt) ?? 0;
       if (d <= 0) onTime += 1; else delays.push(d);
@@ -91,7 +96,8 @@ export const deadlineStats = (delivered: Quote[], openLate: LateOrder[]): Deadli
   return {
     delivered: delivered.length, withDeadline, onTime, late: delays.length,
     avgPromised: avg(promised), avgActual: avg(actual), avgDelay: avg(delays),
-    openLate: openLate.length, openAvgDelay: avg(openLate.map((o) => o.daysLate)),
+    openLate: openLate.filter((o) => !o.byClient).length,
+    openAvgDelay: avg(openLate.filter((o) => !o.byClient).map((o) => o.daysLate)),
   };
 };
 

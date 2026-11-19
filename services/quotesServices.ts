@@ -175,6 +175,9 @@ function normalizeQuoteForDb(quote: Partial<Quote>): Record<string, unknown> {
     // 2026-10-12 não trazem a chave, então salvar não quebra sem a coluna.
     lost_reason:        pickNullable("lostReason", "lost_reason"),
     lost_reason_detail: pickNullable("lostReasonDetail", "lost_reason_detail"),
+    // Mesmo esquema: só vai quando definido (migração 2026-11-04).
+    delay_by_client:        pickNullable("delayByClient", "delay_by_client"),
+    delay_by_client_reason: pickNullable("delayByClientReason", "delay_by_client_reason"),
   };
 
   // Campos de data no banco são tipo "date"/"timestamptz" — uma string vazia
@@ -246,6 +249,8 @@ function normalizeQuoteFromDb(row: any): Quote {
     // undefined (não "") quando a coluna ainda não existe — ver normalizeQuoteForDb.
     ...("lost_reason" in row ? { lostReason: row.lost_reason ?? "" } : {}),
     ...("lost_reason_detail" in row ? { lostReasonDetail: row.lost_reason_detail ?? "" } : {}),
+    ...("delay_by_client" in row ? { delayByClient: Boolean(row.delay_by_client) } : {}),
+    ...("delay_by_client_reason" in row ? { delayByClientReason: row.delay_by_client_reason ?? "" } : {}),
   };
 }
 

@@ -9,7 +9,7 @@ export const SECTOR_LABELS: Record<DeliverySector, string> = {
   GRANITO: "Granito",
   VIDROS: "Vidros",
   ALUMINIO: "Alumínio",
-  "PORTAO AUTOMATICO": "Portão Automático",
+  "PORTAO AUTOMATICO": "Portas Automáticas de Enrolar",
   "PRODUTOS PRONTOS": "Produtos Prontos",
 };
 
@@ -196,7 +196,10 @@ export const inferSectorFromItem = (item: QuoteItem, productsMap: Record<string,
   if (category.includes("ALUMINIO") || category === "MOTOR RESIDENCIAL") {
     return "ALUMINIO";
   }
-  if (category.includes("PORTAO")) return "PORTAO AUTOMATICO";
+  // Setor de portas automáticas: reconhece o nome antigo das categorias
+  // ("... PORTAO AUTOMATICO"), o novo ("... PORTAS AUTOMATICAS DE ENROLAR") e a
+  // Porta de Enrolar (categoria "PORTA DE ENROLAR").
+  if (category.includes("PORTAO") || category.includes("ENROLAR")) return "PORTAO AUTOMATICO";
   if (category.includes("VIDRO")) return "VIDROS";
   if (category.includes("GRANITO") || category.includes("PEDRA") || category.includes("MARMORE")) return "GRANITO";
 
@@ -204,7 +207,7 @@ export const inferSectorFromItem = (item: QuoteItem, productsMap: Record<string,
   const nameText = normalizeText(
     `${product?.name || ""} ${item.productName || ""} ${item.description || ""}`
   );
-  if (nameText.includes("PORTAO")) return "PORTAO AUTOMATICO";
+  if (nameText.includes("PORTAO") || nameText.includes("ENROLAR")) return "PORTAO AUTOMATICO";
   if (nameText.includes("VIDRO")) return "VIDROS";
   if (nameText.includes("ALUMINIO")) return "ALUMINIO";
   return "GRANITO";
@@ -259,7 +262,10 @@ export const buildDeliveryEntriesBySector = (
     // venda do setor de entregas — já foi finalizada, não é mais pendente
     // de produção/entrega pra equipe nenhuma.
     const saleCompleted = Boolean(quote?.saleCompleted ?? quote?.sale_completed);
-    const isPending = internalStatus !== "Entregue" && !saleCompleted;
+    // Com data de entrega preenchida (etiqueta "Entregue – a receber" em
+    // Vendas) já saiu da loja, mesmo que o status interno não tenha mudado.
+    const delivered = Boolean(quote?.deliveredAt ?? quote?.delivered_at);
+    const isPending = internalStatus !== "Entregue" && !saleCompleted && !delivered;
     const totalPrice = Number(quote?.totalPrice || quote?.total_price || 0);
 
     const itemsBySector = new Map<DeliverySector, Set<string>>();

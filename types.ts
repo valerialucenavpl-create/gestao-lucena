@@ -159,6 +159,9 @@ export interface Product {
   referenceHeightMm?: number;
   widthIncrement?: number;
   heightIncrement?: number;
+  /** Produto único: criado dentro de um orçamento (conserto, peça sob
+   *  medida) — fica fora da grade fixa e dos seletores do orçamento. */
+  isUnique?: boolean;
 }
 
 // ---------------------------------------------
@@ -253,7 +256,7 @@ export interface MontagemLaborLine {
   total: number;
 }
 
-export type MontagemCategoria = "Marmore" | "Vidro" | "Aluminio" | "ProdutosProntos";
+export type MontagemCategoria = "Marmore" | "Vidro" | "Aluminio" | "ProdutosProntos" | "Portao";
 
 export interface Montagem {
   id: string;
@@ -339,7 +342,7 @@ export interface QuoteItem {
   // com cubas/acessórios/estruturas já carregados. Itens antigos não têm —
   // nesse caso a edição tenta reconstruir a partir do internalDetail.
   composition?: {
-    category: "GRANITO" | "VIDROS" | "ALUMINIO" | "ACESSORIOS";
+    category: "GRANITO" | "VIDROS" | "ALUMINIO" | "ACESSORIOS" | "PORTA_ENROLAR";
     cubas?: QuoteItemComponent[];
     accessories?: QuoteItemComponent[];
     estruturas?: (QuoteItemComponent & { width: number; height: number; color?: string })[];
@@ -349,7 +352,27 @@ export interface QuoteItem {
     glassTypeId?: string;
     texture?: string;
     hardwareColor?: string;
+    // Porta de enrolar automática: medidas + opcionais + ajustes manuais,
+    // pra reabrir no formulário e recalcular igual.
+    portaEnrolar?: QuoteItemPortaEnrolar;
   };
+}
+
+export interface QuoteItemPortaEnrolar {
+  alturaMm: number;
+  larguraMm: number;
+  quantidade: number;
+  opcionais: { pintura: boolean; alcapao: boolean; antiEsmagamento: boolean; soleiraMetalao: boolean };
+  ajustes?: Record<string, { key?: string; quantidade?: number }>;
+  portaGrande: boolean;
+  motorKg: number;
+  m2: number;
+  roloMm: number;
+  pesoFreteKg?: number;
+  custoFornecedor?: number;
+  freteFornecedor?: number;
+  /** Data/hora das regras (Produtos → Porta de Enrolar) usadas no cálculo. */
+  regrasEm?: string;
 }
 
 export interface QuoteItemComponent {
@@ -431,6 +454,11 @@ export interface Quote {
   // (cliente sumiu, comprou em outro lugar, etc.). Deixa o card vermelho na
   // lista de Orçamentos, mas não mexe no status oficial ("Pendente" etc.).
   notClosed?: boolean;
+  // Entrega atrasada por conta do cliente (ex.: obra ainda não está pronta)
+  // — continua aparecendo como atrasada, mas separada e fora dos
+  // indicadores de atraso da empresa.
+  delayByClient?: boolean;
+  delayByClientReason?: string;
   // Registro de tentativas de contato/prospecção (mensagem, ligação...) —
   // lista cronológica, mais de um registro por orçamento.
   contactLog?: QuoteContactLogEntry[];

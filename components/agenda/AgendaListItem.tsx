@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { Agendamento, AgendaStatus } from "../../types";
 import {
   AGENDA_SEGMENT_BORDER_COLORS,
+  agendaSegmentLabel,
   AGENDA_SEGMENT_LABEL_COLORS,
   AGENDA_STATUSES,
   AGENDA_STATUS_STYLES,
@@ -104,7 +105,7 @@ const AgendaListItem: React.FC<AgendaListItemProps> = ({ item, compact, onChange
 
       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
         <span className={`rounded-full border px-2 py-0.5 font-semibold ${AGENDA_SEGMENT_LABEL_COLORS[item.segment]}`}>
-          {item.segment}
+          {agendaSegmentLabel(item.segment)}
           {item.serviceType ? ` · ${item.serviceType}` : ""}
         </span>
       </div>
