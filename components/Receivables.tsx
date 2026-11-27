@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { openReceivablesReport } from "../utils/receivablesReport";
 import { getReceivables } from "../services/receivablesServices";
 import { getCashFlow } from "../services/cashFlowServices";
 import { getQuotes } from "../services/quotesServices";
@@ -382,6 +383,33 @@ const Receivables: React.FC = () => {
                 Limpar
               </button>
             )}
+            {/* PDF do que está filtrado na tela (status + período de prazo). */}
+            <button
+              onClick={() =>
+                openReceivablesReport({
+                  rows: filtered.map((r) => ({
+                    osNumber: String(r.quoteNumber ?? r.quoteId.slice(-6).toUpperCase()),
+                    customerName: r.customerName,
+                    paymentMethod: r.paymentMethod,
+                    dueDate: r.dueDate,
+                    amount: r.amount,
+                    status: r.status,
+                    awaitingDelivery: r.awaitingDelivery,
+                    receivedAt: r.receivedAt,
+                  })),
+                  statusLabel:
+                    statusFilter === "pending" ? "Pendentes" : statusFilter === "received" ? "Recebidos" : "Todos",
+                  dateFrom,
+                  dateTo,
+                  todayYmd: toISO(new Date()),
+                })
+              }
+              disabled={loading}
+              title="Exporta em PDF as contas da lista abaixo (filtro e período escolhidos)"
+              className="px-3 py-2 text-sm font-semibold text-primary-700 border border-primary-300 bg-primary-50 rounded-lg hover:bg-primary-100 disabled:opacity-50"
+            >
+              📄 Exportar PDF
+            </button>
           </div>
         </div>
       </div>

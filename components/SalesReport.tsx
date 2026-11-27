@@ -114,7 +114,10 @@ const SalesReport: React.FC<Props> = ({ quotes, sales, products, fromDate, toDat
     const rows = revenueBySector(list, byId);
     const totalList = sumTotal(list);
     const sectorsSum = SECTORS.reduce((s, sec) => s + rows[sec].revenue, 0);
-    return { rows, total: totalList, semSetor: totalList - sectorsSum, count: list.length };
+    // "Vendas por setor" mostra só produtos: frete, instalação, ajustes e
+    // descontos do pedido ficam fora, e o total é a soma dos setores (as %
+    // fecham em 100%). O valor vendido real (com frete etc.) está no resumo.
+    return { rows, total: sectorsSum, totalPedidos: totalList, count: list.length };
   };
   const sectorPeriod = useMemo(
     () => sectorData(soldQuotesIn(qs, cancelledIds, sectorBase, fromDate, toDate)),
@@ -293,7 +296,6 @@ const SalesReport: React.FC<Props> = ({ quotes, sales, products, fromDate, toDat
       const r = sectorPeriod.rows[sec];
       return [SECTOR_LABELS[sec], money(r.revenue), pct(ratio(r.revenue, sectorPeriod.total)), String(r.count), money(r.count > 0 ? r.revenue / r.count : 0)];
     });
-    sectorRowsPdf.push(["Frete, instalação, ajustes e descontos (sem setor)", money(sectorPeriod.semSetor), pct(ratio(sectorPeriod.semSetor, sectorPeriod.total)), "", ""]);
     sectorRowsPdf.push(["<b>Total</b>", `<b>${money(sectorPeriod.total)}</b>`, "100,0%", String(sectorPeriod.count), money(sectorPeriod.count > 0 ? sectorPeriod.total / sectorPeriod.count : 0)]);
 
     const html = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"/><title>Relatório de Vendas</title>
@@ -437,12 +439,6 @@ const SalesReport: React.FC<Props> = ({ quotes, sales, products, fromDate, toDat
                     </tr>
                   );
                 })}
-                <tr className="border-b border-gray-50 text-gray-500">
-                  <td className="py-1.5 px-2">Frete, instalação, ajustes e descontos (sem setor)</td>
-                  <td className={`py-1.5 px-2 text-right ${sectorPeriod.semSetor < 0 ? "text-red-600" : ""}`}>{money(sectorPeriod.semSetor)}</td>
-                  <td className="py-1.5 px-2 text-right">{pct(ratio(sectorPeriod.semSetor, sectorPeriod.total))}</td>
-                  <td className="py-1.5 px-2" colSpan={2} />
-                </tr>
                 <tr className="font-bold">
                   <td className="py-1.5 px-2">Total</td>
                   <td className="py-1.5 px-2 text-right">{money(sectorPeriod.total)}</td>
@@ -470,7 +466,6 @@ const SalesReport: React.FC<Props> = ({ quotes, sales, products, fromDate, toDat
               <tbody>
                 {[
                   ...SECTORS.map((sec) => ({ key: sec as string, label: SECTOR_LABELS[sec], color: SECTOR_COLORS[sec], get: (d: ReturnType<typeof sectorData>) => d.rows[sec].revenue })),
-                  { key: "sem", label: "Sem setor (frete/instalação/ajustes)", color: "#6b7280", get: (d: ReturnType<typeof sectorData>) => d.semSetor },
                   { key: "total", label: "Total", color: "#111827", get: sectorTotalRow },
                 ].map((row) => (
                   <tr key={row.key} className={row.key === "total" ? "font-bold border-t" : ""}>

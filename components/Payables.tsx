@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { openPayablesReport } from "../utils/payablesReport";
 import { supabase } from "../services/supabase";
 import { createCashFlowEntry } from "../services/cashFlowServices";
 import { getCashFlowCategories } from "../services/cashflowCategoriesServices";
@@ -133,6 +134,11 @@ const Payables: React.FC = () => {
   const [filterStatus, setFilterStatus] = useState<"all" | "pending" | "paid">("all");
   const [filterMonth, setFilterMonth] = useState<string>(getCurrentMonthStr());
   const [showAllPeriods, setShowAllPeriods] = useState(false);
+  // Período específico por vencimento (De/Até). Preenchido, vale no lugar do
+  // filtro de mês.
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const useRange = Boolean(dateFrom || dateTo);
 
   useEffect(() => {
     loadPayables();
@@ -254,9 +260,23 @@ const Payables: React.FC = () => {
   // Linhas sem data de vencimento não têm como ser classificadas num mês —
   // ficam sempre visíveis, em vez de simplesmente sumir do filtro.
   const monthFiltered = useMemo(() => {
+    if (useRange) {
+      return rows.filter((r) => {
+        if (!r.dueDate) return false;
+        if (dateFrom && r.dueDate < dateFrom) return false;
+        if (dateTo && r.dueDate > dateTo) return false;
+        return true;
+      });
+    }
     if (showAllPeriods) return rows;
     return rows.filter((r) => !r.dueDate || r.dueDate.startsWith(filterMonth));
-  }, [rows, filterMonth, showAllPeriods]);
+  }, [rows, filterMonth, showAllPeriods, useRange, dateFrom, dateTo]);
+
+  const periodLabel = useRange
+    ? `vencimento de ${dateFrom ? formatBR(dateFrom) : "início"} até ${dateTo ? formatBR(dateTo) : "hoje em diante"}`
+    : showAllPeriods
+    ? "todo o período"
+    : formatMonthLabel(filterMonth);
 
   const filtered = useMemo(() => {
     const base = monthFiltered.filter((r) => {
@@ -291,7 +311,7 @@ const Payables: React.FC = () => {
           <p className="text-gray-500 text-sm">
             Gerencie contas e dê baixa automática no Caixa •{" "}
             <span className="font-semibold capitalize">
-              {showAllPeriods ? "todo o período" : formatMonthLabel(filterMonth)}
+              {periodLabel}
             </span>
           </p>
         </div>
@@ -309,7 +329,7 @@ const Payables: React.FC = () => {
           <label className="block text-xs text-gray-500 mb-1">Mês</label>
           <input
             type="month"
-            disabled={showAllPeriods}
+            disabled={showAllPeriods || useRange}
             value={filterMonth}
             onChange={(e) => setFilterMonth(e.target.value || getCurrentMonthStr())}
             className="border border-gray-300 rounded-lg px-3 py-2 text-sm disabled:opacity-50 disabled:bg-gray-100"
@@ -319,10 +339,67 @@ const Payables: React.FC = () => {
           <input
             type="checkbox"
             checked={showAllPeriods}
+            disabled={useRange}
             onChange={(e) => setShowAllPeriods(e.target.checked)}
           />
           Ver todo o período
         </label>
+        <div className="flex items-end gap-2 border-l pl-3">
+          <div>
+            <label className="block text-xs text-gray-500 mb-1">Vencimento de</label>
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              className="border border-gray-300 rounded-lg px-3 py-2 text-sm"
+            />
+          </div>
+          <div>
+            <label className="block text-xs text-gray-500 mb-1">Até</label>
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              className="border border-gray-300 rounded-lg px-3 py-2 text-sm"
+            />
+          </div>
+          {useRange && (
+            <button
+              type="button"
+              onClick={() => { setDateFrom(""); setDateTo(""); }}
+              className="px-3 py-2 text-sm text-gray-500 border border-gray-300 rounded-lg hover:bg-gray-50"
+            >
+              Limpar
+            </button>
+          )}
+        </div>
+        {/* PDF do que está filtrado na tela (mês/todo o período + status). */}
+        <button
+          type="button"
+          disabled={loading}
+          onClick={() =>
+            openPayablesReport({
+              rows: filtered.map((r) => ({
+                name: r.payable.name,
+                supplier: r.payable.supplier,
+                category: `${r.payable.payableCategory || ""}${r.payable.productCategory ? ` / ${r.payable.productCategory}` : ""}`,
+                amount: r.amount,
+                totalAmount: r.payable.amount,
+                dueDate: r.dueDate,
+                installmentLabel: r.installmentLabel,
+                status: r.status,
+                paidDate: r.installment?.paidDate || r.payable.paidDate,
+              })),
+              periodLabel: periodLabel.charAt(0).toUpperCase() + periodLabel.slice(1),
+              statusLabel: filterStatus === "all" ? "Todas" : filterStatus === "pending" ? "Pendentes" : "Pagas",
+              todayYmd: today,
+            })
+          }
+          title="Exporta em PDF as contas da lista abaixo (mês e filtro escolhidos)"
+          className="ml-auto mb-0.5 px-4 py-2 text-sm font-semibold text-blue-700 border border-blue-300 bg-blue-50 rounded-lg hover:bg-blue-100 disabled:opacity-50"
+        >
+          📄 Exportar PDF
+        </button>
       </div>
 
       {/* Stats */}
