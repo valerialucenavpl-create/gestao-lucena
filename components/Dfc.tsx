@@ -568,41 +568,244 @@ const Dfc: React.FC<Props> = ({ quotes, sales, cashFlow, products, fromDate, toD
 
   const pctOfRecebimentos = (v: number) => (current.totalRecebimentos > 0 ? pct((v / current.totalRecebimentos) * 100) : "—");
 
+  // ── PDF da DFC — completo: resumo, demonstrativo com comparação ao
+  // período anterior, detalhamento de cada linha, saldos por conta, Lucro x
+  // Caixa, projeção 30/60/90 dias, alertas e anexo com os lançamentos.
   const handleExportPdf = () => {
-    const line = (label: string, value: number, bold = false) => `
-      <tr style="${bold ? "font-weight:700;border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb" : ""}">
-        <td style="padding:6px 8px">${label}</td>
-        <td style="padding:6px 8px;text-align:right;${value < 0 ? "color:#dc2626" : ""}">${money(value)}</td>
+    const esc = (s: unknown) =>
+      String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
+    const cls = (v: number) => (v < 0 ? "num neg" : "num");
+
+    // Período anterior equivalente (mesmo número de dias, logo antes).
+    const days = Math.max(1, Math.round((toT - fromT) / 86400000) + 1);
+    const prevToT = fromT - 86400000;
+    const prevFromT = prevToT - (days - 1) * 86400000;
+    const prevReliable = !isPeriodUnreliable(timeToYmd(prevFromT), reliableStart);
+    const prev = buildDfc(prevFromT, prevToT);
+    const prevLabel = `${formatBR(timeToYmd(prevFromT))} a ${formatBR(timeToYmd(prevToT))}`;
+
+    const varCell = (curr: number, prevV: number, higherIsBetter: boolean) => {
+      if (!prevReliable || (!curr && !prevV)) return `<td class="num muted">—</td>`;
+      const v = prevV !== 0 ? ((curr - prevV) / Math.abs(prevV)) * 100 : curr !== 0 ? 100 : 0;
+      if (Math.abs(v) < 0.05) return `<td class="num muted">=</td>`;
+      const good = higherIsBetter ? v > 0 : v < 0;
+      return `<td class="num ${good ? "pos" : "neg"}">${v > 0 ? "▲" : "▼"} ${pct(Math.abs(v))}</td>`;
+    };
+    const pRec = (v: number) => (current.totalRecebimentos > 0 ? pct((Math.abs(v) / current.totalRecebimentos) * 100) : "—");
+
+    // Linha do demonstrativo: valor com sinal (entrada +, saída −).
+    const line = (label: string, value: number, prevValue: number, bold = false) => `
+      <tr${bold ? ' class="sub"' : ""}>
+        <td>${label}</td>
+        <td class="${cls(value)}">${money(value)}</td>
+        <td class="num muted">${bold ? "" : pRec(value)}</td>
+        <td class="num muted">${prevReliable ? money(prevValue) : "—"}</td>
+        ${varCell(value, prevValue, true)}
       </tr>`;
-    const html = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"/><title>DFC</title>
-      <style>@page{margin:20mm 15mm}body{font-family:Arial,sans-serif;font-size:13px;color:#111}
-      h1{font-size:20px;color:#1e3a5f;margin:0 0 4px}.sub{color:#6b7280;font-size:12px;margin-bottom:16px}
-      table{width:100%;border-collapse:collapse}</style></head><body>
-      <h1>DFC — Demonstração do Fluxo de Caixa</h1>
-      <div class="sub">Período: ${formatBR(fromDate)} a ${formatBR(toDate)} — visão: ${viewMode} — gerado em ${new Date().toLocaleDateString("pt-BR")}</div>
+    const P = prev;
+    const demonstrativo = `
       <table>
-        ${saldoInicialConsolidado !== null ? line("Saldo inicial", saldoInicialConsolidado, true) : ""}
-        ${line("(+) Recebimentos de clientes", current.recebimentosClientes)}
-        ${line("(+) Outros recebimentos operacionais", current.outrosRecebimentos)}
-        ${line("(-) Pagamentos a fornecedores", -current.fornecedores)}
-        ${line("(-) Pagamentos de pessoal", -current.pessoal)}
-        ${line("(-) Impostos", -current.impostos)}
-        ${line("(-) Taxas e comissões", -current.taxasComissoes)}
-        ${line("(-) Despesas fixas", -current.despesasFixas)}
-        ${line("(-) Despesas financeiras", -current.despesasFinanceiras)}
-        ${line("= CAIXA GERADO PELAS OPERAÇÕES", current.caixaOperacoes, true)}
-        ${line("(-) Aquisição de imobilizado", -current.aquisicaoImobilizado)}
-        ${line("(-) Aplicações", -current.aplicacoes)}
-        ${line("(+) Resgates de aplicação", current.resgatesAplicacao)}
-        ${line("= CAIXA DE INVESTIMENTOS", current.caixaInvestimentos, true)}
-        ${line("(+) Entrada de empréstimos", current.entradaEmprestimos)}
-        ${line("(-) Amortização de empréstimos", -current.amortizacaoEmprestimos)}
-        ${line("(+) Aportes da proprietária", current.aportesProprietaria)}
-        ${line("(-) Distribuição de lucros", -current.distribuicaoLucros)}
-        ${line("= CAIXA DE FINANCIAMENTOS", current.caixaFinanciamentos, true)}
-        ${line("= VARIAÇÃO DE CAIXA NO PERÍODO", current.variacaoCaixa, true)}
-        ${saldoFinalConsolidado !== null ? line("SALDO FINAL", saldoFinalConsolidado, true) : ""}
+        <thead><tr><th>Linha</th><th class="num">Valor</th><th class="num">% recebimentos</th><th class="num">Período anterior</th><th class="num">Variação</th></tr></thead>
+        <tbody>
+          ${saldoInicialConsolidado !== null ? `<tr class="sub"><td>Saldo inicial</td><td class="${cls(saldoInicialConsolidado)}">${money(saldoInicialConsolidado)}</td><td></td><td></td><td></td></tr>` : ""}
+          <tr><td colspan="5" class="grp">Atividades operacionais</td></tr>
+          ${line("(+) Recebimentos de clientes", current.recebimentosClientes, P.recebimentosClientes)}
+          ${line("(+) Outros recebimentos operacionais", current.outrosRecebimentos, P.outrosRecebimentos)}
+          ${line("(-) Pagamentos a fornecedores", -current.fornecedores, -P.fornecedores)}
+          ${line("(-) Pagamentos de pessoal", -current.pessoal, -P.pessoal)}
+          ${line("(-) Impostos", -current.impostos, -P.impostos)}
+          ${line("(-) Taxas e comissões", -current.taxasComissoes, -P.taxasComissoes)}
+          ${line("(-) Despesas fixas", -current.despesasFixas, -P.despesasFixas)}
+          ${line("(-) Despesas financeiras", -current.despesasFinanceiras, -P.despesasFinanceiras)}
+          ${line("= CAIXA GERADO PELAS OPERAÇÕES", current.caixaOperacoes, P.caixaOperacoes, true)}
+          <tr><td colspan="5" class="grp">Atividades de investimento</td></tr>
+          ${line("(-) Aquisição de imobilizado", -current.aquisicaoImobilizado, -P.aquisicaoImobilizado)}
+          ${line("(-) Aplicações", -current.aplicacoes, -P.aplicacoes)}
+          ${line("(+) Resgates de aplicação", current.resgatesAplicacao, P.resgatesAplicacao)}
+          ${line("= CAIXA DE INVESTIMENTOS", current.caixaInvestimentos, P.caixaInvestimentos, true)}
+          <tr><td colspan="5" class="grp">Atividades de financiamento</td></tr>
+          ${line("(+) Entrada de empréstimos", current.entradaEmprestimos, P.entradaEmprestimos)}
+          ${line("(-) Amortização de empréstimos", -current.amortizacaoEmprestimos, -P.amortizacaoEmprestimos)}
+          ${line("(+) Aportes da proprietária", current.aportesProprietaria, P.aportesProprietaria)}
+          ${line("(-) Distribuição de lucros", -current.distribuicaoLucros, -P.distribuicaoLucros)}
+          ${line("= CAIXA DE FINANCIAMENTOS", current.caixaFinanciamentos, P.caixaFinanciamentos, true)}
+          ${line("= VARIAÇÃO DE CAIXA NO PERÍODO", current.variacaoCaixa, P.variacaoCaixa, true)}
+          ${saldoFinalConsolidado !== null ? `<tr class="sub"><td>SALDO FINAL</td><td class="${cls(saldoFinalConsolidado)}">${money(saldoFinalConsolidado)}</td><td></td><td></td><td></td></tr>` : ""}
+        </tbody>
       </table>
+      ${saldoInicialConsolidado === null ? `<p class="note">Saldo inicial/final só aparece a partir de ${formatBR(cutoffDate)} (data de corte das contas bancárias).</p>` : ""}`;
+
+    // Detalhamento de cada linha (subcategorias).
+    const ORDER: LineKey[] = [
+      "recebimentos_clientes", "outros_recebimentos", "fornecedores", "pessoal", "impostos", "taxas_comissoes",
+      "despesas_fixas", "despesas_financeiras", "aquisicao_imobilizado", "aplicacoes", "resgates_aplicacao",
+      "entrada_emprestimos", "amortizacao_emprestimos", "aportes_proprietaria", "distribuicao_lucros",
+    ];
+    const ENTRADAS = new Set<LineKey>(["recebimentos_clientes", "outros_recebimentos", "resgates_aplicacao", "entrada_emprestimos", "aportes_proprietaria"]);
+    const detalhamento = ORDER.map((key) => {
+      const b = current.lines.get(key)!;
+      const pb = prev.lines.get(key)!;
+      const subs = new Set<string>([...(Array.from(b.bySub.keys()) as string[]), ...(Array.from(pb.bySub.keys()) as string[])]);
+      if (subs.size === 0) return "";
+      const rows = Array.from(subs)
+        .map((sub) => ({ sub, v: b.bySub.get(sub)?.amount || 0, n: b.bySub.get(sub)?.entries.length || 0, p: pb.bySub.get(sub)?.amount || 0 }))
+        .filter((r) => r.v || r.p)
+        .sort((a, c) => c.v - a.v);
+      const entrada = ENTRADAS.has(key);
+      return `<div class="block"><h3>${entrada ? "(+)" : "(-)"} ${LINE_LABELS[key]} — ${money(b.total)} <span class="muted small">(${pRec(b.total)} dos recebimentos)</span></h3>
+        <table class="det"><thead><tr><th>Subcategoria</th><th class="num">Lanç.</th><th class="num">Valor</th><th class="num">% da linha</th><th class="num">Anterior</th><th class="num">Variação</th></tr></thead><tbody>
+        ${rows
+          .map(
+            (r) => `<tr><td>${esc(r.sub)}</td><td class="num muted">${r.n}</td><td class="num">${money(r.v)}</td>
+              <td class="num muted">${b.total ? pct((r.v / b.total) * 100) : "—"}</td>
+              <td class="num muted">${prevReliable ? money(r.p) : "—"}</td>${varCell(r.v, r.p, entrada)}</tr>`
+          )
+          .join("")}
+        </tbody></table></div>`;
+    }).join("");
+
+    // Por conta bancária.
+    const contas = porConta.length
+      ? `<h2>Saldos por conta</h2>
+        <table class="det"><thead><tr><th>Conta</th><th class="num">Saldo inicial</th><th class="num">Entradas</th><th class="num">Saídas</th><th class="num">Transf. recebidas</th><th class="num">Transf. enviadas</th><th class="num">Saldo final</th><th class="num">Extrato (conferência)</th></tr></thead><tbody>
+        ${porConta
+          .map((r) => {
+            const conf = conferenciaByAccount.get(r.account.id);
+            const diff = conf ? r.saldoFinal - Number(conf.extratoBalance || 0) : null;
+            return `<tr><td>${esc(r.account.name)}${r.account.accountType === "reserva" ? " <span class='muted'>(reserva)</span>" : ""}</td>
+              <td class="${cls(r.saldoInicial)}">${money(r.saldoInicial)}</td><td class="num pos">${money(r.entradas)}</td><td class="num neg">${money(r.saidas)}</td>
+              <td class="num">${money(r.transfRecebidas)}</td><td class="num">${money(r.transfEnviadas)}</td>
+              <td class="${cls(r.saldoFinal)}"><b>${money(r.saldoFinal)}</b></td>
+              <td class="num">${conf ? `${money(Number(conf.extratoBalance || 0))}${diff !== null && Math.abs(diff) > 0.009 ? ` <span class="neg">(dif. ${money(diff)})</span>` : " ✓"}` : "<span class='muted'>—</span>"}</td></tr>`;
+          })
+          .join("")}
+        </tbody></table>`
+      : "";
+
+    // Lucro x Caixa.
+    const L = lucroXCaixa;
+    const lucroCaixa = `<h2>Lucro x Caixa — por que o caixa é diferente do lucro</h2>
+      <table class="det" style="width:70%"><tbody>
+        <tr class="sub"><td>Lucro líquido (DRE)</td><td class="${cls(L.lucroLiquido)}">${money(L.lucroLiquido)}</td></tr>
+        <tr class="sub"><td>Caixa gerado pelas operações (DFC)</td><td class="${cls(L.caixaOperacoes)}">${money(L.caixaOperacoes)}</td></tr>
+        <tr class="sub"><td>Diferença (caixa − lucro)</td><td class="${cls(L.diferenca)}">${money(L.diferenca)}</td></tr>
+        <tr><td colspan="2" class="grp">Recebimentos</td></tr>
+        <tr><td>Sinais recebidos de vendas ainda não entregues</td><td class="num">${money(L.sinaisAbertos)}</td></tr>
+        <tr><td>Recebimentos de vendas entregues em períodos anteriores</td><td class="num">${money(L.recebimentosEntregasAnteriores)}</td></tr>
+        <tr><td>Receita do período ainda não recebida / sinais antigos</td><td class="${cls(L.sinaisAntigosOuSaldoEmAberto)}">${money(L.sinaisAntigosOuSaldoEmAberto)}</td></tr>
+        <tr><td colspan="2" class="grp">Pagamentos</td></tr>
+        <tr><td>Compras de mercadorias (${money(L.comprasMercadorias)}) × material aplicado (${money(L.materialAplicadoTotal)})</td><td class="num">${money(L.comprasVsMaterial)}</td></tr>
+        <tr><td>Diferença competência × data de pagamento</td><td class="num">${money(L.diferencaCompetenciaPagamento)}</td></tr>
+        <tr><td>Outros ajustes</td><td class="num">${money(L.outros)}</td></tr>
+      </tbody></table>`;
+
+    // Projeção.
+    const PJ = projecao;
+    const projecaoHtml = `<h2>Projeção de caixa (a partir de hoje)</h2>
+      <div class="cards">
+        <div class="card"><span>Saldo atual (contas de movimento)</span><b class="${PJ.saldoAtual < 0 ? "neg" : ""}">${money(PJ.saldoAtual)}</b></div>
+        ${PJ.checkpoints.map((c) => `<div class="card"><span>Em ${c.days} dias</span><b class="${c.balance < 0 ? "neg" : ""}">${money(c.balance)}</b></div>`).join("")}
+        <div class="card"><span>Reserva disponível</span><b>${money(PJ.reservaDisponivel)}</b></div>
+      </div>
+      ${PJ.firstNegativeDate ? `<p class="neg"><b>⚠ O caixa fica negativo a partir de ${formatBR(PJ.firstNegativeDate)}.</b></p>` : ""}
+      ${PJ.totalExcludedOverdue > 0 ? `<p class="note">Fora da projeção: ${money(PJ.totalExcludedOverdue)} em recebíveis vencidos há mais de 60 dias (${PJ.excludedOverdue.length} título(s)).</p>` : ""}
+      ${
+        PJ.events.length
+          ? `<table class="det"><thead><tr><th>Data</th><th>Movimento previsto</th><th class="num">Valor</th></tr></thead><tbody>
+          ${PJ.events
+            .slice(0, 60)
+            .map((ev) => `<tr><td>${formatBR(ev.date)}</td><td>${esc(ev.label)}</td><td class="${cls(ev.delta)}">${money(ev.delta)}</td></tr>`)
+            .join("")}
+          </tbody></table>${PJ.events.length > 60 ? `<p class="note">+ ${PJ.events.length - 60} movimento(s) não listados.</p>` : ""}`
+          : ""
+      }`;
+
+    // Alertas e pendências de classificação.
+    const unmapped = Array.from(current.unmapped.entries()) as [string, { count: number; amount: number }][];
+    const alertas = [
+      despesasRecorrentesSemMatch.length
+        ? `<p><b>Despesas recorrentes sem conta a pagar nos próximos 90 dias</b> (possível esquecimento): ${despesasRecorrentesSemMatch.map(esc).join(", ")}.</p>`
+        : "",
+      unmapped.length
+        ? `<p><b>Lançamentos sem classificação na DFC</b> (ficaram fora do demonstrativo — ajuste no Plano de Contas):</p>
+          <table class="det"><thead><tr><th>Tipo / categoria / subcategoria</th><th class="num">Lanç.</th><th class="num">Valor</th></tr></thead><tbody>
+          ${unmapped.map(([k, v]) => `<tr><td>${esc(k.split("||").join(" / "))}</td><td class="num">${v.count}</td><td class="num">${money(v.amount)}</td></tr>`).join("")}
+          </tbody></table>`
+        : "",
+    ].join("");
+
+    // Anexo: todos os lançamentos por linha.
+    const anexo = ORDER.map((key) => {
+      const b = current.lines.get(key)!;
+      if (b.bySub.size === 0) return "";
+      const entries = (Array.from(b.bySub.entries()) as [string, { amount: number; entries: CashFlowEntry[] }][])
+        .flatMap(([sub, d]) => d.entries.map((e) => ({ sub, e })))
+        .sort((a, c) => String(a.e.date).localeCompare(String(c.e.date)));
+      const accName = (id?: string) => accounts.find((a) => a.id === id)?.name || "—";
+      return `<h3>${LINE_LABELS[key]} — ${money(b.total)}</h3>
+        <table class="det"><thead><tr><th>Data</th><th>Subcategoria</th><th>Descrição</th><th>Conta</th><th>Pagamento</th><th class="num">Valor</th></tr></thead><tbody>
+        ${entries
+          .map(
+            ({ sub, e }) => `<tr><td>${formatBR(e.date)}</td><td>${esc(sub)}</td><td>${esc(e.description || "-")}</td>
+              <td>${esc(accName(e.accountId))}</td><td>${esc(e.paymentMethod || "-")}</td><td class="num">${money(toNum(e.amount))}</td></tr>`
+          )
+          .join("")}
+        </tbody></table>`;
+    }).join("");
+
+    const totalSaidasOper = current.fornecedores + current.pessoal + current.impostos + current.taxasComissoes + current.despesasFixas + current.despesasFinanceiras;
+    const html = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"/><title>DFC ${formatBR(fromDate)} a ${formatBR(toDate)}</title>
+      <style>
+        @page { size: A4; margin: 14mm 12mm; }
+        body { font-family: Arial, sans-serif; font-size: 11px; color: #111; }
+        h1 { font-size: 19px; color: #1e3a5f; margin: 0 0 2px; }
+        h2 { font-size: 13px; color: #1e3a5f; margin: 16px 0 5px; border-bottom: 2px solid #1e3a5f; padding-bottom: 2px; }
+        h3 { font-size: 11.5px; margin: 10px 0 3px; color: #374151; }
+        .muted { color: #6b7280; } .small { font-size: 10px; font-weight: normal; }
+        .neg { color: #b91c1c; } .pos { color: #047857; }
+        .note { font-size: 10px; color: #6b7280; margin: 3px 0; }
+        table { width: 100%; border-collapse: collapse; }
+        th { background: #1e3a5f; color: #fff; padding: 4px 6px; font-size: 10px; text-align: left; }
+        td { padding: 3px 6px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+        td.grp { font-weight: 700; color: #1e3a5f; background: #f8fafc; padding-top: 6px; }
+        .num { text-align: right; white-space: nowrap; }
+        tr.sub td { font-weight: 700; background: #f3f4f6; }
+        table.det th { background: #e8eef7; color: #1e3a5f; }
+        table.det td { font-size: 10px; }
+        .cards { display: flex; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
+        .card { flex: 1; min-width: 110px; border: 1px solid #e5e7eb; border-radius: 6px; padding: 7px 9px; }
+        .card span { display: block; font-size: 10px; color: #6b7280; }
+        .card b { display: block; font-size: 14px; margin-top: 2px; }
+        .block { page-break-inside: avoid; }
+        .page-break { page-break-before: always; }
+        thead { display: table-header-group; }
+        tr { page-break-inside: avoid; }
+      </style></head><body>
+      <h1>DFC — Demonstração do Fluxo de Caixa (detalhada)</h1>
+      <div class="muted">Período: ${formatBR(fromDate)} a ${formatBR(toDate)} · regime de caixa (data do lançamento) · comparado com ${prevLabel}${prevReliable ? "" : " (período anterior não conferido)"} · gerado em ${new Date().toLocaleDateString("pt-BR")}</div>
+
+      <div class="cards">
+        ${saldoInicialConsolidado !== null ? `<div class="card"><span>Saldo inicial</span><b>${money(saldoInicialConsolidado)}</b></div>` : ""}
+        <div class="card"><span>Total recebido</span><b class="pos">${money(current.totalRecebimentos)}</b></div>
+        <div class="card"><span>Saídas operacionais</span><b class="neg">${money(totalSaidasOper)}</b></div>
+        <div class="card"><span>Caixa das operações</span><b class="${current.caixaOperacoes < 0 ? "neg" : "pos"}">${money(current.caixaOperacoes)}</b></div>
+        <div class="card"><span>Variação no período</span><b class="${current.variacaoCaixa < 0 ? "neg" : "pos"}">${money(current.variacaoCaixa)}</b></div>
+        ${saldoFinalConsolidado !== null ? `<div class="card"><span>Saldo final</span><b>${money(saldoFinalConsolidado)}</b></div>` : ""}
+      </div>
+
+      <h2>Demonstrativo</h2>
+      ${demonstrativo}
+      ${contas}
+
+      <div class="page-break"></div>
+      <h2>Detalhamento de cada linha</h2>
+      ${detalhamento || `<p class="note">Nenhum lançamento no período.</p>`}
+
+      ${lucroCaixa}
+      ${projecaoHtml}
+      ${alertas ? `<h2>Alertas</h2>${alertas}` : ""}
+
+      ${anexo ? `<div class="page-break"></div><h2>Anexo — Lançamentos do período por linha</h2>${anexo}` : ""}
       <script>window.onload=function(){window.print();}<\/script>
       </body></html>`;
     const win = window.open("", "_blank");

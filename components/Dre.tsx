@@ -419,36 +419,253 @@ const Dre: React.FC<Props> = ({ quotes, sales, cashFlow, products, onUpdateQuote
       : null;
   const faltaFaturar = pontoEquilibrio !== null ? Math.max(0, pontoEquilibrio - current.receitaBruta) : null;
 
+  // ── PDF da DRE — completo: indicadores, comparação com o período anterior,
+  // detalhamento de cada linha (o mesmo de quando a linha é aberta na tela)
+  // e anexos com os pedidos e os lançamentos que formam cada valor.
   const handleExportPdf = () => {
-    const fmt = (n: number) => money(n);
-    const line = (label: string, value: number, bold = false) => `
-      <tr style="${bold ? "font-weight:700;border-top:1px solid #e5e7eb;border-bottom:1px solid #e5e7eb" : ""}">
-        <td style="padding:6px 8px">${label}</td>
-        <td style="padding:6px 8px;text-align:right;${value < 0 ? "color:#dc2626" : ""}">${fmt(value)}</td>
-        <td style="padding:6px 8px;text-align:right;color:#6b7280">${pctOfRevenue(value)}</td>
+    const esc = (s: unknown) =>
+      String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
+    const neg = (v: number) => (v < 0 ? ' class="neg"' : "");
+    const pRB = (v: number) => (current.receitaBruta ? pct((v / current.receitaBruta) * 100) : "—");
+    const varCell = (curr: number, prev: number, higherIsBetter: boolean) => {
+      if (!prevReliable) return `<td class="num muted">—</td>`;
+      if (!prev && !curr) return `<td class="num muted">—</td>`;
+      const v = varPct(curr, prev);
+      if (Math.abs(v) < 0.05) return `<td class="num muted">=</td>`;
+      const good = higherIsBetter ? v > 0 : v < 0;
+      return `<td class="num ${good ? "pos" : "neg"}">${v > 0 ? "▲" : "▼"} ${pct(Math.abs(v))}</td>`;
+    };
+
+    // Tabela principal
+    const mainLine = (label: string, value: number, prevValue: number, higherIsBetter: boolean, bold = false) => `
+      <tr${bold ? ' class="sub"' : ""}>
+        <td>${label}</td>
+        <td class="num${value < 0 ? " neg" : ""}">${money(value)}</td>
+        <td class="num muted">${pRB(value)}</td>
+        <td class="num muted">${prevReliable ? money(prevValue) : "—"}</td>
+        ${varCell(value, prevValue, higherIsBetter)}
       </tr>`;
-    const html = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"/><title>DRE Gerencial</title>
-      <style>@page{margin:20mm 15mm}body{font-family:Arial,sans-serif;font-size:13px;color:#111}
-      h1{font-size:20px;color:#1e3a5f;margin:0 0 4px}.sub{color:#6b7280;font-size:12px;margin-bottom:16px}
-      table{width:100%;border-collapse:collapse}</style></head><body>
-      <h1>DRE Gerencial</h1>
-      <div class="sub">Período: ${formatBR(fromDate)} a ${formatBR(toDate)} — gerado em ${new Date().toLocaleDateString("pt-BR")}</div>
+    const P = prevPeriod;
+    const mainTable = `
       <table>
-        ${line("RECEITA BRUTA", current.receitaBruta, true)}
-        ${line("(-) Devoluções de vendas", -current.devolucoes)}
-        ${line("(-) Deduções", -(current.deducoes - current.devolucoes))}
-        ${line("= RECEITA LÍQUIDA", current.receitaLiquida, true)}
-        ${line("(-) Custo Direto", -current.custoDireto)}
-        ${line("= LUCRO BRUTO", current.lucroBruto, true)}
-        ${line("(-) Despesas Variáveis", -current.despesaVariavel)}
-        ${line("= MARGEM DE CONTRIBUIÇÃO", current.margemContribuicao, true)}
-        ${line("(-) Despesas com Pessoal", -current.despesaPessoal)}
-        ${line("(-) Despesas Fixas", -current.despesaFixa)}
-        ${line("= RESULTADO OPERACIONAL", current.resultadoOperacional, true)}
-        ${line("(+) Outras Receitas", current.outrasReceitas)}
-        ${line("(+/-) Resultado Financeiro", current.resultadoFinanceiro)}
-        ${line("= LUCRO LÍQUIDO", current.lucroLiquido, true)}
-      </table>
+        <thead><tr><th>Linha</th><th class="num">Valor</th><th class="num">% Receita</th><th class="num">Período anterior</th><th class="num">Variação</th></tr></thead>
+        <tbody>
+          ${mainLine("RECEITA BRUTA", current.receitaBruta, P.receitaBruta, true, true)}
+          ${mainLine("(-) Devoluções de vendas", -current.devolucoes, -P.devolucoes, true)}
+          ${mainLine("(-) Deduções", -(current.deducoes - current.devolucoes), -(P.deducoes - P.devolucoes), true)}
+          ${mainLine("= RECEITA LÍQUIDA", current.receitaLiquida, P.receitaLiquida, true, true)}
+          ${mainLine("(-) Custo Direto", -current.custoDireto, -P.custoDireto, true)}
+          ${mainLine("= LUCRO BRUTO", current.lucroBruto, P.lucroBruto, true, true)}
+          ${mainLine("(-) Despesas Variáveis", -current.despesaVariavel, -P.despesaVariavel, true)}
+          ${mainLine("= MARGEM DE CONTRIBUIÇÃO", current.margemContribuicao, P.margemContribuicao, true, true)}
+          ${mainLine("(-) Despesas com Pessoal", -current.despesaPessoal, -P.despesaPessoal, true)}
+          ${mainLine("(-) Despesas Fixas", -current.despesaFixa, -P.despesaFixa, true)}
+          ${mainLine("= RESULTADO OPERACIONAL", current.resultadoOperacional, P.resultadoOperacional, true, true)}
+          ${mainLine("(+) Outras Receitas", current.outrasReceitas, P.outrasReceitas, true)}
+          ${mainLine("(+/-) Resultado Financeiro", current.resultadoFinanceiro, P.resultadoFinanceiro, true)}
+          ${mainLine("= LUCRO LÍQUIDO", current.lucroLiquido, P.lucroLiquido, true, true)}
+        </tbody>
+      </table>`;
+
+    // Detalhe de uma linha (subcategorias / setores)
+    type PdfRow = { label: string; value: number; prev?: number; count?: number; countLabel?: string };
+    const detailTable = (title: string, rows: PdfRow[], lineTotal: number, higherIsBetter: boolean, note?: string) => {
+      const vis = rows
+        .filter((r) => Math.abs(r.value) > 0.004 || Math.abs(r.prev || 0) > 0.004)
+        .sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+      if (vis.length === 0) return "";
+      const total = Math.abs(lineTotal);
+      return `
+        <h3>${title}</h3>${note ? `<p class="note">${esc(note)}</p>` : ""}
+        <table class="det">
+          <thead><tr><th>Item</th><th class="num">Qtd</th><th class="num">Valor</th><th class="num">% da linha</th><th class="num">% Receita</th><th class="num">Anterior</th><th class="num">Variação</th></tr></thead>
+          <tbody>
+            ${vis
+              .map(
+                (r) => `<tr>
+                  <td>${esc(r.label)}</td>
+                  <td class="num muted">${r.count !== undefined ? `${r.count} ${r.countLabel || "lanç."}` : ""}</td>
+                  <td class="num">${money(r.value)}</td>
+                  <td class="num muted">${total ? pct((r.value / total) * 100) : "—"}</td>
+                  <td class="num muted">${pRB(r.value)}</td>
+                  <td class="num muted">${prevReliable && r.prev !== undefined ? money(r.prev) : "—"}</td>
+                  ${varCell(r.value, r.prev || 0, higherIsBetter)}
+                </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>`;
+    };
+    const cashPdfRows = (group: DreGroup, side: "entrada" | "saida", opts: { only?: string[]; exclude?: string[] } = {}): PdfRow[] =>
+      cashRows(group, side, opts).map((r) => ({ label: r.label, value: r.value, prev: r.prev, count: r.count }));
+    const sectorPdfRows = (values: Record<Sector, number>, prevValues: Record<Sector, number>, list: Record<Sector, DetailQuote[]>): PdfRow[] =>
+      SECTORS.map((sec) => ({ label: SECTOR_LABELS[sec], value: values[sec] || 0, prev: prevValues[sec] || 0, count: list[sec].length, countLabel: "ped." }));
+
+    const block = (title: string, value: number, inner: string) =>
+      inner.trim()
+        ? `<div class="block"><h2>${title} <span class="${value < 0 ? "neg" : ""}">${money(value)}</span> <span class="muted small">(${pRB(value)} da receita)</span></h2>${inner}</div>`
+        : "";
+
+    const detalhamento = [
+      block(
+        "Receita Bruta",
+        current.receitaBruta,
+        detailTable(
+          `Pedidos por setor (${current.recognizedQuotesCount} pedido(s))`,
+          sectorPdfRows(current.bySector, P.bySector, current.revenueQuotesBySector),
+          current.receitaBruta,
+          true,
+          recognitionField === "approvedAt" ? "Pedidos aprovados no período." : "Pedidos entregues/concluídos no período."
+        ) +
+          detailTable(
+            "Extras cobrados nos pedidos",
+            [
+              { label: "Frete", value: current.extrasDetail.frete, prev: P.extrasDetail.frete },
+              { label: "Instalação", value: current.extrasDetail.instalacao, prev: P.extrasDetail.instalacao },
+              { label: "Diferença de orçamento", value: current.extrasDetail.diferenca, prev: P.extrasDetail.diferenca },
+            ],
+            current.receitaBruta,
+            true
+          ) +
+          detailTable("Entradas no Caixa sem pedido vinculado", cashPdfRows("RECEITA_BRUTA", "entrada"), current.receitaBruta, true)
+      ),
+      block("(-) Devoluções de vendas", -current.devolucoes, detailTable("Devoluções", cashPdfRows("DEDUCOES", "saida", { only: ["devoluções de vendas"] }), current.devolucoes, false)),
+      block("(-) Deduções", -(current.deducoes - current.devolucoes), detailTable("Por subcategoria", cashPdfRows("DEDUCOES", "saida", { exclude: ["devoluções de vendas"] }), current.deducoes - current.devolucoes, false)),
+      block(
+        "(-) Custo Direto",
+        -current.custoDireto,
+        (current.useBudgetedMaterial
+          ? detailTable(
+              "Material aplicado — custo orçado dos pedidos concluídos",
+              sectorPdfRows(current.materialAplicadoBySector, P.materialAplicadoBySector, current.materialQuotesBySector),
+              current.custoDireto,
+              false,
+              `"Compra de mercadorias" do Caixa (${money(current.comprasMercadorias)}) fica fora da DRE neste modo — continua na DFC.`
+            )
+          : `<p class="note">Material pelas compras lançadas no Caixa.</p>`) +
+          detailTable("Lançamentos do Caixa", cashPdfRows("CUSTO_DIRETO", "saida"), current.custoDireto, false)
+      ),
+      block("(-) Despesas Variáveis", -current.despesaVariavel, detailTable("Por subcategoria", cashPdfRows("DESPESA_VARIAVEL", "saida"), current.despesaVariavel, false)),
+      block("(-) Despesas com Pessoal", -current.despesaPessoal, detailTable("Por subcategoria", cashPdfRows("DESPESA_PESSOAL", "saida"), current.despesaPessoal, false)),
+      block("(-) Despesas Fixas", -current.despesaFixa, detailTable("Por subcategoria", cashPdfRows("DESPESA_FIXA", "saida"), current.despesaFixa, false)),
+      block("(+) Outras Receitas", current.outrasReceitas, detailTable("Por subcategoria", cashPdfRows("OUTRAS_RECEITAS", "entrada"), current.outrasReceitas, true)),
+      block(
+        "(+/-) Resultado Financeiro",
+        current.resultadoFinanceiro,
+        detailTable("Receitas financeiras", cashPdfRows("RESULTADO_FINANCEIRO", "entrada"), current.resultadoFinanceiro, true) +
+          detailTable("Despesas financeiras", cashPdfRows("RESULTADO_FINANCEIRO", "saida"), current.resultadoFinanceiro, false)
+      ),
+    ].join("");
+
+    // Anexo A — pedidos por setor
+    const anexoPedidos = SECTORS.map((sec) => {
+      const list = [...current.revenueQuotesBySector[sec]].sort((a, b) => b.value - a.value);
+      if (list.length === 0) return "";
+      return `<h3>${SECTOR_LABELS[sec]} — ${money(current.bySector[sec])} (${list.length} pedido(s))</h3>
+        <table class="det"><thead><tr><th>Data</th><th>Pedido / cliente</th><th class="num">Total do pedido</th><th class="num">Neste setor</th></tr></thead><tbody>
+        ${list
+          .map(
+            (d) => `<tr><td>${formatBR(d.date)}</td><td>Nº ${esc(d.quote.quoteNumber ?? d.quote.id)} — ${esc(d.quote.customerName || "-")}</td>
+              <td class="num">${money(toNum((d.quote as any).totalPrice))}</td><td class="num">${money(d.value)}</td></tr>`
+          )
+          .join("")}
+        </tbody></table>`;
+    }).join("");
+
+    // Anexo B — lançamentos do Caixa por linha da DRE
+    const GROUP_TITLES: [DreGroup, "entrada" | "saida", string][] = [
+      ["RECEITA_BRUTA", "entrada", "Receita Bruta (Caixa sem pedido)"],
+      ["DEDUCOES", "saida", "Deduções e devoluções"],
+      ["CUSTO_DIRETO", "saida", "Custo Direto"],
+      ["DESPESA_VARIAVEL", "saida", "Despesas Variáveis"],
+      ["DESPESA_PESSOAL", "saida", "Despesas com Pessoal"],
+      ["DESPESA_FIXA", "saida", "Despesas Fixas"],
+      ["OUTRAS_RECEITAS", "entrada", "Outras Receitas"],
+      ["RESULTADO_FINANCEIRO", "entrada", "Receitas financeiras"],
+      ["RESULTADO_FINANCEIRO", "saida", "Despesas financeiras"],
+    ];
+    const anexoLancamentos = GROUP_TITLES.map(([group, side, title]) => {
+      const g = (side === "entrada" ? current.entradaGroups : current.saidaGroups).get(group);
+      if (!g || g.bySub.size === 0) return "";
+      const subs = (Array.from(g.bySub.entries()) as [string, { amount: number; entries: CashFlowEntry[] }][]).sort(
+        (a, b) => b[1].amount - a[1].amount
+      );
+      return `<h3>${title} — ${money(g.total)}</h3>
+        <table class="det"><thead><tr><th>Data</th><th>Subcategoria</th><th>Descrição</th><th>Pagamento</th><th class="num">Valor</th></tr></thead><tbody>
+        ${subs
+          .map(([sub, data]) =>
+            [...data.entries]
+              .sort((a, b) => String(a.competenciaDate || a.date).localeCompare(String(b.competenciaDate || b.date)))
+              .map(
+                (e) => `<tr><td>${formatBR(e.competenciaDate || e.date)}</td><td>${esc(sub)}</td><td>${esc(e.description || "-")}</td>
+                  <td>${esc(e.paymentMethod || "-")}</td><td class="num">${money(toNum(e.amount))}</td></tr>`
+              )
+              .join("")
+          )
+          .join("")}
+        </tbody></table>`;
+    }).join("");
+
+    const alertas = (dreAlerts || []).map((a) => `<li class="${a.type === "danger" ? "neg" : "warn"}">${esc(a.msg)}</li>`).join("");
+    const cards = [
+      ["Receita Bruta", money(current.receitaBruta), prevReliable ? `anterior ${money(P.receitaBruta)}` : ""],
+      ["Margem de contribuição", pct(margemContribuicaoPct), money(current.margemContribuicao)],
+      ["Lucro líquido", money(current.lucroLiquido), `margem ${pct(margemLiquidaPct)}${settings.targetNetMargin != null ? ` (meta ${settings.targetNetMargin}%)` : ""}`],
+      [
+        "Ponto de equilíbrio",
+        pontoEquilibrio !== null ? money(pontoEquilibrio) : "—",
+        faltaFaturar !== null ? (faltaFaturar > 0 ? `falta faturar ${money(faltaFaturar)}` : "atingido") : "",
+      ],
+    ]
+      .map(([t, v, s]) => `<div class="card"><span>${t}</span><b>${v}</b><small>${s}</small></div>`)
+      .join("");
+
+    const html = `<!DOCTYPE html><html lang="pt-BR"><head><meta charset="UTF-8"/><title>DRE Gerencial ${formatBR(fromDate)} a ${formatBR(toDate)}</title>
+      <style>
+        @page { size: A4; margin: 14mm 12mm; }
+        body { font-family: Arial, sans-serif; font-size: 11px; color: #111; }
+        h1 { font-size: 19px; color: #1e3a5f; margin: 0 0 2px; }
+        h2 { font-size: 13px; color: #1e3a5f; margin: 14px 0 4px; border-bottom: 2px solid #1e3a5f; padding-bottom: 2px; }
+        h3 { font-size: 11.5px; margin: 10px 0 3px; color: #374151; }
+        .muted { color: #6b7280; } .small { font-size: 10px; font-weight: normal; }
+        .neg { color: #b91c1c; } .pos { color: #047857; } .warn { color: #b45309; }
+        .note { font-size: 10px; color: #6b7280; margin: 0 0 3px; }
+        table { width: 100%; border-collapse: collapse; }
+        th { background: #1e3a5f; color: #fff; padding: 4px 6px; font-size: 10px; text-align: left; }
+        td { padding: 3px 6px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
+        .num { text-align: right; white-space: nowrap; }
+        tr.sub td { font-weight: 700; background: #f3f4f6; }
+        table.det th { background: #e8eef7; color: #1e3a5f; }
+        table.det td { font-size: 10px; }
+        .cards { display: flex; gap: 8px; margin: 10px 0; }
+        .card { flex: 1; border: 1px solid #e5e7eb; border-radius: 6px; padding: 7px 9px; }
+        .card span { display: block; font-size: 10px; color: #6b7280; }
+        .card b { display: block; font-size: 14px; margin: 2px 0; }
+        .card small { color: #6b7280; font-size: 9.5px; }
+        ul { margin: 4px 0 8px 16px; padding: 0; }
+        .block { page-break-inside: avoid; }
+        .page-break { page-break-before: always; }
+        thead { display: table-header-group; }
+        tr { page-break-inside: avoid; }
+      </style></head><body>
+      <h1>DRE Gerencial — detalhada</h1>
+      <div class="muted">
+        Período: ${formatBR(fromDate)} a ${formatBR(toDate)} · comparado com ${esc(prevLabel)}${prevReliable ? "" : " (período anterior não conferido)"} ·
+        receita reconhecida ${recognitionField === "approvedAt" ? "pela aprovação" : "pela conclusão/entrega"} · gerado em ${new Date().toLocaleDateString("pt-BR")}
+      </div>
+
+      <div class="cards">${cards}</div>
+      ${alertas ? `<ul>${alertas}</ul>` : ""}
+
+      <h2>Demonstrativo</h2>
+      ${mainTable}
+
+      <div class="page-break"></div>
+      <h2 style="border:none;font-size:15px">Detalhamento de cada linha</h2>
+      ${detalhamento}
+
+      ${anexoPedidos ? `<div class="page-break"></div><h2>Anexo A — Pedidos por setor (Receita Bruta)</h2>${anexoPedidos}` : ""}
+      ${anexoLancamentos ? `<div class="page-break"></div><h2>Anexo B — Lançamentos do Caixa por linha da DRE</h2>${anexoLancamentos}` : ""}
       <script>window.onload=function(){window.print();}<\/script>
       </body></html>`;
     const win = window.open("", "_blank");
