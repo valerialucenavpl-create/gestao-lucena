@@ -1395,6 +1395,7 @@ if (
             client={selectedClient}
             quotes={quotes}
             sales={effectiveSales}
+            cashFlow={cashFlow}
             onOpenQuote={(quoteId) => {
               setSelectedQuoteId(quoteId);
               setQuoteDetailOrigin("clientDetail");
