@@ -43,6 +43,7 @@ import {
   DevolucaoModal,
 } from "./pedido/PedidoAjustes";
 import { generateQuotePDF } from "../utils/generateQuotePDF";
+import { openPdfWithName, quotePdfFileName } from "../utils/pdfFileName";
 import { generateReceiptPDF, findCpfCnpj } from "../utils/generateReceiptPDF";
 import { normalizeText, getClientAddressLabel } from "../utils/deliveryEntries";
 import {
@@ -967,6 +968,9 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
   };
 
   // ── Visualizar / Imprimir PDF do orçamento ──
+  // Orçamento aprovado já é venda (aparece em Vendas mesmo sem a venda
+  // "gerada"), então o PDF sai como Ordem de Serviço / Nota de compra.
+  const isSaleDoc = hasSale || localQuote.status === "Aprovado";
   const handleViewPdf = async () => {
     setGeneratingPdf(true);
     try {
@@ -977,10 +981,9 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
         // etc.) que a descrição do item guarda — só o nome do produto e o
         // valor. Mesmo padrão do preview em NewQuote.tsx.
         hideDetailedDescription: true,
-        isServiceOrder: hasSale,
+        isServiceOrder: isSaleDoc,
       });
-      const url = doc.output("bloburl");
-      window.open(url.toString(), "_blank");
+      openPdfWithName(doc, quotePdfFileName(localQuote, isSaleDoc));
     } catch (err) {
       console.error(err);
       alert("Não foi possível gerar o PDF do orçamento.");
@@ -1011,10 +1014,12 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
         hideMeasures: false,
         hideDetailedDescription: true,
         // Versão salva depois de fechada (aprovada, com venda) sai como OS.
-        isServiceOrder: hasSale && entry.snapshot?.status === "Aprovado",
+        isServiceOrder: entry.snapshot?.status === "Aprovado",
       });
-      const url = doc.output("bloburl");
-      window.open(url.toString(), "_blank");
+      openPdfWithName(
+        doc,
+        quotePdfFileName(entry.snapshot || localQuote, entry.snapshot?.status === "Aprovado")
+      );
     } catch (err) {
       console.error(err);
       alert("Não foi possível gerar o PDF dessa versão.");

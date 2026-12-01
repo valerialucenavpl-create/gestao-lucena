@@ -19,6 +19,7 @@ import {
   CashFlowEntry,
 } from "../types";
 import { generateQuotePDF, PDFOptions, cityFromAddress } from "../utils/generateQuotePDF";
+import { quotePdfFileName } from "../utils/pdfFileName";
 import { Icon } from "./icons/Icon";
 
 import { HARDWARE_COLORS } from "../constants";
@@ -1152,6 +1153,7 @@ const NewQuote: React.FC<NewQuoteProps> = ({
     const effectiveHeight = height + (product.heightIncrement || 0);
     let rawMaterialCost = 0;
     const materialBreakdown: QuoteItemMaterialLine[] = [];
+    const colorFallbacks: string[] = [];
 
     product.composition.forEach((compItem) => {
       const material = rawMaterials.find((m) => m.id === compItem.materialId);
@@ -1172,11 +1174,24 @@ const NewQuote: React.FC<NewQuoteProps> = ({
       // variante cadastrada (Branco), ignorando a cor de ferragem escolhida.
       const colorToMatch = !isGlass && hardwareColor ? hardwareColor : color;
 
-      const colorVariant =
-        variants.find((cv) => normalizeText(getVariantName(cv)) === normalizeText(colorToMatch)) ||
-        variants[0];
+      const exactVariant = variants.find(
+        (cv) => normalizeText(getVariantName(cv)) === normalizeText(colorToMatch)
+      );
+      const colorVariant = exactVariant || variants[0];
 
       if (!colorVariant) return;
+
+      // Material que tem cores cadastradas mas NÃO tem a cor escolhida: o
+      // custo cai na primeira cor (ex.: BRANCO no lugar de MADEIRADO) e o
+      // orçamento sai mais barato sem ninguém perceber. Guarda pra avisar.
+      // Material só com "Padrão" (parafuso, borracha…) não conta.
+      const hasRealColors = variants.some((cv) => normalizeText(getVariantName(cv)).trim() !== "PADRAO");
+      if (!exactVariant && colorToMatch && hasRealColors) {
+        colorFallbacks.push(`${costMaterial.name} (usou ${getVariantName(colorVariant) || "a 1ª cor"})`);
+      } else if (!(getVariantCost(colorVariant) > 0)) {
+        // Cor cadastrada mas com custo R$ 0,00 — entra de graça no cálculo.
+        colorFallbacks.push(`${costMaterial.name} (custo R$ 0,00 na cor ${getVariantName(colorVariant) || colorToMatch})`);
+      }
 
       const effectiveVariantCost = getEffectiveMaterialUnitCost(
         costMaterial,
@@ -1296,6 +1311,7 @@ const NewQuote: React.FC<NewQuoteProps> = ({
     }
 
     return {
+      colorFallbacks,
       price: unitPrice * quantity,
       cost: totalCostOfGoods * quantity,
       materialCost: rawMaterialCost * quantity,
@@ -1828,13 +1844,23 @@ const categories = [
     const selectedProduct = products.find((product) => product.id === alSelectedProductId);
     if (!selectedProduct) return;
 
-    const { price: basePrice, cost: baseCost, materialCost: baseMat, laborCost: baseLab, fixedCostValue: baseFixed, materialBreakdown, laborBreakdown } = calculateItemPrice(
+    const { price: basePrice, cost: baseCost, materialCost: baseMat, laborCost: baseLab, fixedCostValue: baseFixed, materialBreakdown, laborBreakdown, colorFallbacks } = calculateItemPrice(
       alSelectedProductId,
       alWidth,
       alHeight,
       alQuantity,
       selectedColor
     );
+
+    // Material sem a cor escolhida → custo calculado com outra cor (preço errado).
+    if (colorFallbacks && colorFallbacks.length > 0) {
+      const ok = window.confirm(
+        `Atenção: estes materiais estão sem custo correto na cor "${selectedColor}" em Matéria Prima — o preço pode sair errado (mais barato):\n\n• ${colorFallbacks.join(
+          "\n• "
+        )}\n\nCorrija em Matéria Prima → Custos por cor (cadastre a cor "${selectedColor}" e o valor).\n\nAdicionar mesmo assim?`
+      );
+      if (!ok) return;
+    }
 
     const totalExtra = (Number(alExtraService) || 0) * alQuantity;
     const finalPrice = basePrice + totalExtra;
@@ -3153,11 +3179,11 @@ const handlePrint = () => {
 const handleSavePDF = async () => {
   if (!savedQuote) return;
   // Venda já gerada (ou lançada direto como venda do sistema antigo) → OS.
-  const isServiceOrder = hasSale || (originLegacy && !editingQuote);
+  const isServiceOrder =
+    hasSale || savedQuote.status === "Aprovado" || (originLegacy && !editingQuote);
   const pdfOptions: PDFOptions = { hidePrice, hideMeasures, hideDetailedDescription, isServiceOrder };
   const doc = await generateQuotePDF(savedQuote, companySettings, pdfOptions);
-  const num = savedQuote.quoteNumber ?? savedQuote.id;
-  doc.save(`${isServiceOrder ? "OrdemServico" : "Orcamento"}_${num}_${savedQuote.date ?? ""}.pdf`);
+  doc.save(quotePdfFileName(savedQuote, isServiceOrder));
 };
 
 

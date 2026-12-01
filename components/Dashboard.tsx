@@ -722,7 +722,7 @@ const Dashboard: React.FC<DashboardProps> = ({ setActiveView, currentUser }) => 
       </div>
 
       {/* CARDS */}
-      <div className={`grid grid-cols-1 sm:grid-cols-2 gap-6 ${userRole === "Admin" ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
+      <div className={`grid grid-cols-1 sm:grid-cols-2 gap-6 lg:grid-cols-4`}>
         <DashboardCard
           title="Vendido no mês"
           value={`R$ ${money(totalSalesAmountCurrentMonth)}`}
@@ -779,19 +779,6 @@ const Dashboard: React.FC<DashboardProps> = ({ setActiveView, currentUser }) => 
           progressPercent={totalProgressPercent}
         />
 
-        {userRole === "Admin" && (
-          <DashboardCard
-            title="Vencido (a receber)"
-            value={`R$ ${money(totalOverdueReceivables)}`}
-            icon={
-              <Icon>
-                <circle cx="12" cy="12" r="10" />
-                <path d="M12 6v6l4 2" />
-              </Icon>
-            }
-            onClick={() => setActiveView("receivables" as any)}
-          />
-        )}
       </div>
 
       {/* ENTREGAS POR SETOR */}
