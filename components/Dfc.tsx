@@ -51,7 +51,7 @@ type LineKey =
   | "recebimentos_clientes" | "outros_recebimentos"
   | "fornecedores" | "pessoal" | "impostos" | "taxas_comissoes" | "despesas_fixas" | "despesas_financeiras"
   | "aquisicao_imobilizado" | "aplicacoes" | "resgates_aplicacao"
-  | "entrada_emprestimos" | "amortizacao_emprestimos" | "aportes_proprietaria" | "distribuicao_lucros";
+  | "entrada_emprestimos" | "amortizacao_emprestimos" | "aportes_proprietaria" | "devolucao_socia" | "distribuicao_lucros";
 
 const LINE_LABELS: Record<LineKey, string> = {
   recebimentos_clientes: "Recebimentos de clientes",
@@ -67,7 +67,8 @@ const LINE_LABELS: Record<LineKey, string> = {
   resgates_aplicacao: "Resgates de aplicação",
   entrada_emprestimos: "Entrada de empréstimos",
   amortizacao_emprestimos: "Amortização de empréstimos (principal)",
-  aportes_proprietaria: "Aportes da proprietária",
+  aportes_proprietaria: "Empréstimo da sócia – entrada",
+  devolucao_socia: "Empréstimo da sócia – devolução",
   distribuicao_lucros: "Distribuição de lucros",
 };
 
@@ -91,7 +92,8 @@ const INVESTMENT_LINES: { key: LineKey; type: "Entrada" | "Saída"; subcats: str
 const FINANCING_LINES: { key: LineKey; type: "Entrada" | "Saída"; subcats: string[] }[] = [
   { key: "entrada_emprestimos", type: "Entrada", subcats: ["entrada de empréstimo"] },
   { key: "amortizacao_emprestimos", type: "Saída", subcats: ["amortização de empréstimo (principal)"] },
-  { key: "aportes_proprietaria", type: "Entrada", subcats: ["aporte da proprietária"] },
+  { key: "aportes_proprietaria", type: "Entrada", subcats: ["empréstimo da sócia – entrada", "aporte da proprietária"] },
+  { key: "devolucao_socia", type: "Saída", subcats: ["empréstimo da sócia – devolução"] },
   { key: "distribuicao_lucros", type: "Saída", subcats: ["distribuição de lucros"] },
 ];
 
@@ -236,8 +238,9 @@ const Dfc: React.FC<Props> = ({ quotes, sales, cashFlow, products, fromDate, toD
     const entradaEmprestimos = lines.get("entrada_emprestimos")!.total;
     const amortizacaoEmprestimos = lines.get("amortizacao_emprestimos")!.total;
     const aportesProprietaria = lines.get("aportes_proprietaria")!.total;
+    const devolucaoSocia = lines.get("devolucao_socia")!.total;
     const distribuicaoLucros = lines.get("distribuicao_lucros")!.total;
-    const caixaFinanciamentos = entradaEmprestimos + aportesProprietaria - amortizacaoEmprestimos - distribuicaoLucros;
+    const caixaFinanciamentos = entradaEmprestimos + aportesProprietaria - amortizacaoEmprestimos - devolucaoSocia - distribuicaoLucros;
 
     const variacaoCaixa = caixaOperacoes + caixaInvestimentos + caixaFinanciamentos;
     const totalRecebimentos = recebimentosClientes + outrosRecebimentos + resgatesAplicacao + entradaEmprestimos + aportesProprietaria;
@@ -246,7 +249,7 @@ const Dfc: React.FC<Props> = ({ quotes, sales, cashFlow, products, fromDate, toD
       lines, unmapped,
       recebimentosClientes, outrosRecebimentos, fornecedores, pessoal, impostos, taxasComissoes, despesasFixas, despesasFinanceiras, caixaOperacoes,
       aquisicaoImobilizado, aplicacoes, resgatesAplicacao, caixaInvestimentos,
-      entradaEmprestimos, amortizacaoEmprestimos, aportesProprietaria, distribuicaoLucros, caixaFinanciamentos,
+      entradaEmprestimos, amortizacaoEmprestimos, aportesProprietaria, devolucaoSocia, distribuicaoLucros, caixaFinanciamentos,
       variacaoCaixa, totalRecebimentos,
     };
   };
@@ -626,7 +629,8 @@ const Dfc: React.FC<Props> = ({ quotes, sales, cashFlow, products, fromDate, toD
           <tr><td colspan="5" class="grp">Atividades de financiamento</td></tr>
           ${line("(+) Entrada de empréstimos", current.entradaEmprestimos, P.entradaEmprestimos)}
           ${line("(-) Amortização de empréstimos", -current.amortizacaoEmprestimos, -P.amortizacaoEmprestimos)}
-          ${line("(+) Aportes da proprietária", current.aportesProprietaria, P.aportesProprietaria)}
+          ${line("(+) Empréstimo da sócia – entrada", current.aportesProprietaria, P.aportesProprietaria)}
+          ${line("(-) Empréstimo da sócia – devolução", -current.devolucaoSocia, -P.devolucaoSocia)}
           ${line("(-) Distribuição de lucros", -current.distribuicaoLucros, -P.distribuicaoLucros)}
           ${line("= CAIXA DE FINANCIAMENTOS", current.caixaFinanciamentos, P.caixaFinanciamentos, true)}
           ${line("= VARIAÇÃO DE CAIXA NO PERÍODO", current.variacaoCaixa, P.variacaoCaixa, true)}
@@ -639,7 +643,7 @@ const Dfc: React.FC<Props> = ({ quotes, sales, cashFlow, products, fromDate, toD
     const ORDER: LineKey[] = [
       "recebimentos_clientes", "outros_recebimentos", "fornecedores", "pessoal", "impostos", "taxas_comissoes",
       "despesas_fixas", "despesas_financeiras", "aquisicao_imobilizado", "aplicacoes", "resgates_aplicacao",
-      "entrada_emprestimos", "amortizacao_emprestimos", "aportes_proprietaria", "distribuicao_lucros",
+      "entrada_emprestimos", "amortizacao_emprestimos", "aportes_proprietaria", "devolucao_socia", "distribuicao_lucros",
     ];
     const ENTRADAS = new Set<LineKey>(["recebimentos_clientes", "outros_recebimentos", "resgates_aplicacao", "entrada_emprestimos", "aportes_proprietaria"]);
     const detalhamento = ORDER.map((key) => {
@@ -1025,7 +1029,8 @@ const Dfc: React.FC<Props> = ({ quotes, sales, cashFlow, products, fromDate, toD
                 <tr><td colSpan={3} className="pt-3 pb-1 px-3 text-xs font-bold uppercase text-gray-500">Atividades de Financiamento</td></tr>
                 <Row label="(+) Entrada de empréstimos" value={current.entradaEmprestimos} lineKey="entrada_emprestimos" indent />
                 <Row label="(-) Amortização de empréstimos (principal)" value={-current.amortizacaoEmprestimos} lineKey="amortizacao_emprestimos" indent />
-                <Row label="(+) Aportes da proprietária" value={current.aportesProprietaria} lineKey="aportes_proprietaria" indent />
+                <Row label="(+) Empréstimo da sócia – entrada" value={current.aportesProprietaria} lineKey="aportes_proprietaria" indent />
+                <Row label="(-) Empréstimo da sócia – devolução" value={-current.devolucaoSocia} lineKey="devolucao_socia" indent />
                 <Row label="(-) Distribuição de lucros" value={-current.distribuicaoLucros} lineKey="distribuicao_lucros" indent />
                 <Row label="= CAIXA DE FINANCIAMENTOS" value={current.caixaFinanciamentos} isSubtotal />
 
