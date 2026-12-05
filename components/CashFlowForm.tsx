@@ -375,6 +375,12 @@ const CashFlowForm: React.FC<Props> = ({ cashFlow, setCashFlow }) => {
       const val = Number(e.amount || 0);
       map.set(e.accountId, current + (e.type === "Saída" ? -val : val));
     }
+    // Arredonda pros centavos: somas de decimais deixam restos tipo
+    // -0,0000001, que apareciam como "-R$ 0,00" numa conta zerada.
+    for (const [k, v] of map) {
+      const r = Math.round(v * 100) / 100;
+      map.set(k, Object.is(r, -0) ? 0 : r);
+    }
     return map;
   }, [accounts, cashFlow]);
 
