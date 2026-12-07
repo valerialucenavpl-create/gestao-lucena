@@ -6,6 +6,7 @@ import { getCashFlowSettings } from "../services/cashflowSettingsServices";
 import { getReceivables } from "../services/receivablesServices";
 import { getDfcConferencias, saveDfcConferencia, DfcConferencia } from "../services/dfcConferenciaServices";
 import { supabase } from "../services/supabase";
+import { employeeLiteFromRow, employeeOfPayableRow, hiddenForInactiveEmployee } from "../utils/inactiveEmployeePayables";
 import UnreliablePeriodBanner, { NotConferredTag } from "./common/UnreliablePeriodBanner";
 import {
   parseItems, itemRevenue, itemMaterialCost, cancelledQuoteIdsFrom, isCancelledSale, reliableStartOf, isPeriodUnreliable, timeToYmd,
@@ -146,20 +147,38 @@ const Dfc: React.FC<Props> = ({ quotes, sales, cashFlow, products, fromDate, toD
 
   useEffect(() => {
     const load = async () => {
-      const [accRes, catRes, setRes, recRes, confRes, payRes] = await Promise.all([
+      const [accRes, catRes, setRes, recRes, confRes, payRes, empRes] = await Promise.all([
         getBankAccounts(),
         getCashFlowCategories(),
         getCashFlowSettings(),
         getReceivables(),
         getDfcConferencias(),
         supabase.from("payables").select("*").is("deleted_at", null),
+        supabase.from("employees").select("id,name,active,termination_date"),
       ]);
       if (accRes.ok) setAccounts(accRes.data ?? []);
       if (catRes.ok) setCategoriesDb(catRes.data ?? []);
       if (setRes.ok) setSettings(setRes.data ?? {});
       if (recRes.ok) setReceivables(recRes.data ?? []);
       if (confRes.ok) setConferencias(confRes.data ?? []);
-      if (!payRes.error) setPayables(payRes.data ?? []);
+      // Parcelas de funcionário desativado (vencendo depois do desligamento)
+      // não entram na projeção de caixa — mesma regra de Contas a Pagar.
+      if (!payRes.error) {
+        const emps = (empRes.data ?? []).map(employeeLiteFromRow);
+        setPayables(
+          (payRes.data ?? []).map((p: any) => {
+            const emp = employeeOfPayableRow(p, emps);
+            if (!emp || emp.active) return p;
+            const insts = Array.isArray(p.installments) ? p.installments : [];
+            return {
+              ...p,
+              installments: insts.filter(
+                (inst: any) => !hiddenForInactiveEmployee(emp, inst.dueDate || p.due_date, inst.paid === true || p.status === "paid")
+              ),
+            };
+          })
+        );
+      }
     };
     load();
   }, []);

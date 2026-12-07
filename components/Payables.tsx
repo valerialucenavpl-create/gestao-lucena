@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { openPayablesReport } from "../utils/payablesReport";
+import { employeeLiteFromRow, employeeOfPayable, hiddenForInactiveEmployee } from "../utils/inactiveEmployeePayables";
 import { supabase } from "../services/supabase";
 import { createCashFlowEntry } from "../services/cashFlowServices";
 import { getCashFlowCategories } from "../services/cashflowCategoriesServices";
@@ -106,7 +107,7 @@ const normalizeRow = (row: any): Payable => ({
   createdAt: row.created_at,
 });
 
-type EmployeeOption = { id: number; name: string; active: boolean; department?: string };
+type EmployeeOption = { id: number; name: string; active: boolean; department?: string; terminationDate?: string | null };
 
 type PayableRow = {
   key: string;
@@ -147,8 +148,8 @@ const Payables: React.FC = () => {
   }, []);
 
   const loadEmployees = async () => {
-    const { data } = await supabase.from("employees").select("id, name, active, department").order("name");
-    if (data) setEmployees(data.map((e: any) => ({ id: Number(e.id), name: e.name || "", active: e.active !== false, department: e.department || "" })));
+    const { data } = await supabase.from("employees").select("id, name, active, department, termination_date").order("name");
+    if (data) setEmployees(data.map((e: any) => ({ ...employeeLiteFromRow(e), department: e.department || "" })));
   };
 
   const loadPayables = async (showLoader = true) => {
@@ -227,15 +228,11 @@ const Payables: React.FC = () => {
 
   // Conta parcelada vira uma linha por parcela, cada uma no seu vencimento;
   // conta à vista continua sendo uma linha só.
-  // Conta de funcionário desativado sai da lista (volta se ele for reativado).
-  const inactiveEmployeeIds = useMemo(
-    () => new Set(employees.filter((e) => !e.active).map((e) => e.id)),
-    [employees]
-  );
-
+  // Funcionário desativado: parcelas em aberto que vencem depois da data de
+  // desligamento saem da lista (regra em utils/inactiveEmployeePayables.ts;
+  // volta tudo se ele for reativado).
   const rows = useMemo<PayableRow[]>(() =>
     payables
-      .filter((p) => p.employeeId == null || !inactiveEmployeeIds.has(p.employeeId))
       .flatMap((p): PayableRow[] => {
       if (p.installments.length === 0) {
         return [{ key: p.id, payable: p, amount: p.amount, dueDate: p.dueDate, status: getStatus(p) }];
@@ -254,8 +251,10 @@ const Payables: React.FC = () => {
           status: paid ? "paid" : dueDate && dueDate < today ? "overdue" : "pending",
         };
       });
-    }),
-  [payables, inactiveEmployeeIds, today]);
+    }).filter((r) =>
+      !hiddenForInactiveEmployee(employeeOfPayable(r.payable, employees), r.dueDate, r.status === "paid")
+    ),
+  [payables, employees, today]);
 
   // Linhas sem data de vencimento não têm como ser classificadas num mês —
   // ficam sempre visíveis, em vez de simplesmente sumir do filtro.

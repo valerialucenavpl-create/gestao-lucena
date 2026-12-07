@@ -16,6 +16,9 @@ import AgendaReminderCard from "./agenda/AgendaReminderCard";
 import MetaCelebration from "./common/MetaCelebration";
 import { getReceivables } from "../services/receivablesServices";
 import { getCashFlow } from "../services/cashFlowServices";
+import {
+  type EmployeeLite, employeeLiteFromRow, employeeOfPayableRow, hiddenForInactiveEmployee,
+} from "../utils/inactiveEmployeePayables";
 
 type SellerRow = {
   id: string | number;
@@ -176,6 +179,15 @@ const Dashboard: React.FC<DashboardProps> = ({ setActiveView, currentUser }) => 
   const [clients, setClients] = useState<ClientRowAny[]>([]);
   const [employees, setEmployees] = useState<EmployeeRowAny[]>([]);
   const [payables, setPayables] = useState<any[]>([]);
+  // Todos os funcionários (ativos e desativados) — só pra esconder de Contas
+  // a Pagar as parcelas de quem foi desativado (utils/inactiveEmployeePayables).
+  const [payableEmployees, setPayableEmployees] = useState<EmployeeLite[]>([]);
+  useEffect(() => {
+    supabase
+      .from("employees")
+      .select("id,name,active,termination_date")
+      .then(({ data }) => setPayableEmployees(Array.isArray(data) ? data.map(employeeLiteFromRow) : []));
+  }, []);
   const [totalOverdueReceivables, setTotalOverdueReceivables] = useState(0);
   const [customerCredits, setCustomerCredits] = useState<{ id: string; number: string; customer: string; credit: number }[]>([]);
   const [loading, setLoading] = useState(true);
@@ -1077,16 +1089,20 @@ const Dashboard: React.FC<DashboardProps> = ({ setActiveView, currentUser }) => 
             const rows: { key: string; name: string; supplier: string; date: string; amount: number; isPaid: boolean; instLabel?: string }[] = [];
 
             payables.forEach((p: any) => {
+              const emp = employeeOfPayableRow(p, payableEmployees);
               const insts = Array.isArray(p.installments) ? p.installments : [];
               if (insts.length === 0) {
                 // Sem parcelas — mostra a conta inteira
                 const dueDate = p.due_date ? String(p.due_date).split("T")[0] : "";
                 const isPaid = (p.status || "") === "paid";
+                if (hiddenForInactiveEmployee(emp, dueDate, isPaid)) return;
                 rows.push({ key: p.id, name: p.name, supplier: p.supplier || "", date: dueDate, amount: Number(p.amount || 0), isPaid });
               } else {
                 // Expande cada parcela pendente
                 const wholePayablePaid = (p.status || "") === "paid";
                 insts.forEach((inst: any, idx: number) => {
+                  const instDate = inst.dueDate || inst.due_date || "";
+                  if (hiddenForInactiveEmployee(emp, instDate, inst.paid === true || wholePayablePaid)) return;
                   rows.push({
                     key: `${p.id}-${inst.id || idx}`,
                     name: p.name,
