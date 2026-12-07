@@ -36,6 +36,7 @@ import ProductModal from "./ProductModal";
 import { createUniqueProduct } from "../utils/productPersistence";
 import { getCashFlow, updateCashFlowEntry } from "../services/cashFlowServices";
 import { absorbFixedCost, priceFromMargin } from "../utils/pricing";
+import { isMontagemItem, montagemCategoriaOf, montagemCategoryKey } from "../utils/montagemItem";
 import PortaEnrolarForm, { PortaPricing } from "./quote/PortaEnrolarForm";
 
 const normalizeText = (value: unknown) =>
@@ -1690,6 +1691,7 @@ const categories = [
       id: `qi-montagem-${Date.now()}`,
       productId: montagem.id,
       productName: montagem.name,
+      montagemCategoria: montagem.categoria,
       selectedColor: "",
       description: "",
       width: 0,
@@ -5562,6 +5564,9 @@ const handleSavePDF = async () => {
           // da matéria-prima (sem productId de catálogo) caem no fallback pelo
           // prefixo do id, que já indica de qual aba do orçamento vieram.
           const getItemCategoryKey = (item: QuoteItem): "MARMORE" | "VIDRO" | "ALUMINIO" | "ACESSORIOS" | null => {
+            // Montagem avulsa: categoria da própria montagem (o productId
+            // dela não é de produto — coincidia com um produto de vidro).
+            if (isMontagemItem(item)) return montagemCategoryKey(montagemCategoriaOf(item, montagens));
             const product = products.find((p) => p.id === item.productId);
             const cat = normalizeText(product?.category || "");
             if (cat.includes("MARMORE")) return "MARMORE";

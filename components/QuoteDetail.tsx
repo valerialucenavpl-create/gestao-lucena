@@ -59,6 +59,8 @@ import {
   buildPaymentMethodLabel,
   saleReceiptSubcategory,
 } from "../utils/paymentMethods";
+import { isMontagemItem, montagemCategoriaOf, montagemCategoryKey } from "../utils/montagemItem";
+import type { Montagem } from "../types";
 
 interface QuoteDetailProps {
   quote: Quote;
@@ -66,6 +68,9 @@ interface QuoteDetailProps {
   clients?: Client[];
   rawMaterials: InventoryItem[];
   products: Product[];
+  // Cadastro de Montagens — classifica montagem avulsa no detalhamento
+  // (Admin) pela categoria dela.
+  montagens?: Montagem[];
   variableExpenses?: VariableExpense[];
   companySettings: CompanySettings;
   cashFlow?: CashFlowEntry[];
@@ -148,6 +153,7 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
   clients = [],
   rawMaterials,
   products,
+  montagens = [],
   variableExpenses = [],
   companySettings,
   cashFlow = [],
@@ -503,6 +509,9 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
     // Entregas por setor); itens de chapa cortada direto da matéria-prima
     // (sem productId de catálogo) caem no fallback pelo prefixo do id.
     const getItemCategoryKey = (item: QuoteItem): "MARMORE" | "VIDRO" | "ALUMINIO" | "ACESSORIOS" | null => {
+      // Montagem avulsa: categoria da própria montagem (o productId dela não
+      // é de produto — coincidia com um produto de vidro).
+      if (isMontagemItem(item)) return montagemCategoryKey(montagemCategoriaOf(item, montagens));
       const product = products.find((p) => p.id === item.productId);
       const cat = normalizeText(product?.category || "");
       if (cat.includes("MARMORE")) return "MARMORE";
@@ -583,7 +592,7 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
       });
 
     return { total, categories };
-  }, [currentUser?.role, localQuote, safeItems, products, variableExpenses]);
+  }, [currentUser?.role, localQuote, safeItems, products, montagens, variableExpenses]);
 
   const totalVariablePercent = useMemo(
     () => (variableExpenses ?? []).filter((e) => e?.type === "percent").reduce((s, e) => s + (Number(e?.value) || 0), 0),

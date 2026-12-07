@@ -326,6 +326,10 @@ export interface QuoteItem {
   materialBreakdown?: QuoteItemMaterialLine[];
   laborBreakdown?: QuoteItemLaborLine[];
   montagens?: QuoteItemMontagem[];
+  // Só em montagem avulsa (id "qi-montagem-…"): categoria da montagem no
+  // cadastro, pra classificar o item no setor certo (o productId dela é id
+  // de montagem, não de produto).
+  montagemCategoria?: MontagemCategoria;
   assemblyCost?: number;
   assemblyBreakdown?: QuoteItemAssemblyLine[];
   // Item de mármore composto por várias peças (comprimento x largura x qtd)

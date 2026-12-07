@@ -38,7 +38,18 @@ export const parseItems = (items: unknown): any[] => {
 export const isPortaAutomaticaText = (s: string) => s.includes("PORTAO") || s.includes("ENROLAR");
 
 export const inferSector = (item: any, byId: Record<string, any>): Sector => {
-  const p = byId[String(item?.productId ?? "")];
+  // Montagem avulsa ("qi-montagem-…"): productId é id de MONTAGEM, não de
+  // produto — procurar em produtos pegava um produto qualquer com o mesmo
+  // id (ex.: montagem de jazigo caindo em Vidros). Usa a categoria salva no
+  // item; sem ela, classifica só pelo nome. (Lógica repetida aqui de
+  // utils/montagemItem.ts porque este arquivo não pode importar nada.)
+  const isMontagem = String(item?.id ?? "").startsWith("qi-montagem-");
+  const mc = isMontagem ? item?.montagemCategoria : undefined;
+  if (mc === "Vidro") return "VIDROS";
+  if (mc === "Aluminio") return "ALUMÍNIO";
+  if (mc === "Portao") return "PORTÃO";
+  if (mc === "Marmore") return "MÁRMORE";
+  const p = isMontagem ? undefined : byId[String(item?.productId ?? "")];
   const s = norm(`${p?.category || ""} ${p?.name || ""} ${item?.productName || ""}`);
   if (isPortaAutomaticaText(s)) return "PORTÃO";
   if (s.includes("VIDRO")) return "VIDROS";

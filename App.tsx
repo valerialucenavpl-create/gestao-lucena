@@ -809,7 +809,7 @@ const App: React.FC = () => {
                 id: String(row.id),
                 name: row.name || "",
                 price: Number(row.price || 0),
-                categoria: ["Marmore", "Vidro", "Aluminio", "ProdutosProntos"].includes(row.categoria) ? row.categoria : undefined,
+                categoria: ["Marmore", "Vidro", "Aluminio", "ProdutosProntos", "Portao"].includes(row.categoria) ? row.categoria : undefined,
                 insumos: Array.isArray(row.insumos) ? row.insumos : [],
                 labor: Array.isArray(row.labor) ? row.labor : [],
               }))
@@ -1289,6 +1289,7 @@ if (
             clients={clients}
             rawMaterials={rawMaterials}
             products={products}
+            montagens={montagens}
             variableExpenses={variableExpenses}
             companySettings={companySettings}
             cashFlow={cashFlow}

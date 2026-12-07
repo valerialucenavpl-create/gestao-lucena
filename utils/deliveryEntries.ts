@@ -1,4 +1,5 @@
 import { Product, QuoteItem } from "../types";
+import { montagemCategoriaOf, productIdForLookup } from "./montagemItem";
 
 export type DeliverySector = "GRANITO" | "VIDROS" | "ALUMINIO" | "PORTAO AUTOMATICO" | "PRODUTOS PRONTOS";
 
@@ -174,7 +175,16 @@ export const getClientAddressLabel = (client: ClientRowAny) => {
 };
 
 export const inferSectorFromItem = (item: QuoteItem, productsMap: Record<string, Product>): DeliverySector => {
-  const product = productsMap[String(item.productId)] as Product | undefined;
+  // Montagem avulsa: productId é id de montagem, não de produto (coincidia
+  // com um produto qualquer). Usa a categoria da montagem salva no item.
+  const mc = montagemCategoriaOf(item);
+  if (mc === "Vidro") return "VIDROS";
+  if (mc === "Aluminio") return "ALUMINIO";
+  if (mc === "Portao") return "PORTAO AUTOMATICO";
+  if (mc === "ProdutosProntos") return "PRODUTOS PRONTOS";
+  if (mc === "Marmore") return "GRANITO";
+  const pid = productIdForLookup(item);
+  const product = (pid ? productsMap[pid] : undefined) as Product | undefined;
 
   // 1. Prioridade: categoria cadastrada no produto (mais confiável).
   // O produto é salvo com "productCategory" (ex.: ALUMINIO, ACESSORIO DE
@@ -272,7 +282,8 @@ export const buildDeliveryEntriesBySector = (
 
     quoteItems.forEach((item) => {
       const sector = inferSectorFromItem(item, productsMap);
-      const product = productsMap[String(item.productId)] as Product | undefined;
+      const pid = productIdForLookup(item);
+      const product = (pid ? productsMap[pid] : undefined) as Product | undefined;
       const label = String(product?.name || item.productName || item.description || "").trim();
 
       if (!itemsBySector.has(sector)) itemsBySector.set(sector, new Set());

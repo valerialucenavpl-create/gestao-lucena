@@ -677,14 +677,16 @@ const PayableFormModal: React.FC<{
               }}
             >
               <option value="">Nenhum — não é conta de funcionário</option>
-              {employees
-                .filter((e) => e.active || e.id === employeeId)
+              {/* Ativos primeiro; desativados no fim, pra dar pra vincular conta
+                  antiga de quem já saiu (aí ela some de Contas a Pagar). */}
+              {[...employees.filter((e) => e.active), ...employees.filter((e) => !e.active)]
                 .map((e) => (
                   <option key={e.id} value={e.id}>{e.name}{e.active ? "" : " (desativado)"}</option>
                 ))}
             </select>
             <p className="text-xs text-gray-500 mt-1">
               Vinculada a um funcionário, cada baixa aparece em "Pagamentos" no painel dele.
+              Conta de funcionário desativado não aparece na lista.
             </p>
           </div>
 
