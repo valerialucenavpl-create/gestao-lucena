@@ -60,6 +60,7 @@ import {
   saleReceiptSubcategory,
 } from "../utils/paymentMethods";
 import { isMontagemItem, montagemCategoriaOf, montagemCategoryKey } from "../utils/montagemItem";
+import { computeCardFee, embeddedCardRate, receiptsFromCashFlow, type CardFeeRates } from "../utils/cardFee";
 import type { Montagem } from "../types";
 
 interface QuoteDetailProps {
@@ -168,6 +169,12 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
   onChangeSaleDate,
 }) => {
   const [localQuote, setLocalQuote] = useState<Quote>(() => structuredClone(quote));
+  // Taxas da maquininha por modalidade (Configurações) — taxa de cartão real.
+  const [cardFeeRates, setCardFeeRates] = useState<CardFeeRates | undefined>(undefined);
+  useEffect(() => {
+    if (currentUser?.role !== "Admin") return;
+    getCashFlowSettings().then((r) => r.ok && setCardFeeRates(r.data.cardFeeRates));
+  }, [currentUser?.role]);
   const [saving, setSaving] = useState(false);
   const [savedOk, setSavedOk] = useState(false);
   const [generatingPdf, setGeneratingPdf] = useState(false);
@@ -457,7 +464,27 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
     const totalPrice = Number(localQuote.totalPrice || 0);
     const totalCostOfGoods = Number(localQuote.costOfGoods || 0);
     const taxValue = Number(localQuote.taxes || 0);
-    const cardValue = Number(localQuote.machineFee || 0);
+    // Taxa de cartão REAL (utils/cardFee.ts): pela forma de pagamento de cada
+    // recebimento; saldo pendente estimado pela forma do pedido. Antes usava
+    // o machineFee salvo (taxa embutida − desconto, qualquer que fosse a
+    // forma de pagamento), que tirava do lucro uma taxa que no PIX não existe.
+    const feeReceipts = receiptsFromCashFlow(
+      cashFlow.filter(
+        (e) =>
+          String((e as any).orcamentoId ?? "") === String(localQuote.id) ||
+          (e as any).subcategory === `quote:${localQuote.id}`
+      )
+    );
+    const fee = computeCardFee({
+      grossTotal: Number(localQuote.totalPrice || 0) - Number(localQuote.referralCommissionValue || 0) + Number(localQuote.discount || 0),
+      discount: Number(localQuote.discount || 0),
+      totalPrice: Number(localQuote.totalPrice || 0),
+      embeddedRate: embeddedCardRate(variableExpenses ?? []),
+      receipts: feeReceipts,
+      quotePaymentMethod: String(localQuote.paymentMethod || ""),
+      rates: cardFeeRates,
+    });
+    const cardValue = fee.realFee;
     const fixedCostValue = Number(localQuote.fixedCosts || 0);
     const discountValue = Number(localQuote.discount || 0);
     const referralCommissionValue = Number(localQuote.referralCommissionValue || 0);
@@ -496,6 +523,9 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
       commissionValue,
       discountValue,
       cardValue,
+      cardEstimated: fee.estimated && fee.cardAmount > 0,
+      cashGain: fee.cashGain,
+      cardDiscountWarning: fee.cardDiscountWarning,
       fixedCostValue,
       referralCommissionValue,
       totalPrice,
@@ -581,6 +611,9 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
           commissionValue: catCommissionValue,
           discountValue: catDiscountValue,
           cardValue: catCardValue,
+          cardEstimated: fee.estimated && fee.cardAmount > 0,
+          cashGain: share * fee.cashGain,
+          cardDiscountWarning: fee.cardDiscountWarning,
           fixedCostValue: catFixedCostValue,
           referralCommissionValue: catReferralCommissionValue,
           totalPrice: catTotalPrice,
@@ -592,7 +625,7 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
       });
 
     return { total, categories };
-  }, [currentUser?.role, localQuote, safeItems, products, montagens, variableExpenses]);
+  }, [currentUser?.role, localQuote, safeItems, products, montagens, variableExpenses, cashFlow, cardFeeRates]);
 
   const totalVariablePercent = useMemo(
     () => (variableExpenses ?? []).filter((e) => e?.type === "percent").reduce((s, e) => s + (Number(e?.value) || 0), 0),
@@ -1834,8 +1867,13 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
               {d.assemblyCost > 0 && row("Custo de montagem", d.assemblyCost)}
               {d.taxValue > 0 && row("Impostos", d.taxValue)}
               {d.commissionValue > 0 && row("Comissão vendedora", d.commissionValue)}
-              {d.discountValue > 0 && row("Desconto", -d.discountValue, "#22c55e")}
-              {d.cardValue > 0 && row("Taxa de cartão", d.cardValue, "#ef4444")}
+              {d.discountValue > 0 && row("Desconto", -d.discountValue, "#ef4444")}
+              {d.cardValue > 0 && row(d.cardEstimated ? "Taxa de cartão (estimada)" : "Taxa de cartão", d.cardValue, "#ef4444")}
+              {d.cardDiscountWarning && (
+                <div style={{ fontSize: 11, color: "#fbbf24", background: "#fbbf2415", border: "1px solid #fbbf2455", borderRadius: 6, padding: "4px 8px" }}>
+                  ⚠ Desconto em pagamento no cartão reduz a margem
+                </div>
+              )}
               {d.fixedCostValue > 0 && row("Custos fixos", d.fixedCostValue)}
               {d.referralCommissionValue > 0 && row("Comissão de indicação", d.referralCommissionValue)}
 
@@ -1843,6 +1881,13 @@ const QuoteDetail: React.FC<QuoteDetailProps> = ({
                 <span style={{ color: "#dde4f5", fontSize: 13, fontWeight: 700 }}>Preço total</span>
                 <span style={{ color: "#8fa8ff", fontSize: 13, fontWeight: 800 }}>{fmt(d.totalPrice)}</span>
               </div>
+              {/* Informativo (já está no lucro): sobra da taxa embutida na parte paga à vista. */}
+              {d.cashGain > 0.004 && (
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ color: "#22c55e", fontSize: 13 }}>Ganho à vista (já incluso no lucro)</span>
+                  <span style={{ color: "#22c55e", fontSize: 13, fontWeight: 700 }}>+ {fmt(d.cashGain)}</span>
+                </div>
+              )}
 
               <div style={{ display: "flex", justifyContent: "space-between", borderTop: "1px solid #3a5590", paddingTop: 8, marginTop: 4 }}>
                 <span style={{ color: d.netProfit >= 0 ? "#22c55e" : "#ef4444", fontSize: 13, fontWeight: 700 }}>Lucro líquido estimado</span>

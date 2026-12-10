@@ -647,6 +647,9 @@ export interface CashFlowSettings {
   reliableDataStart?: string;
   // Margem mínima (%) por setor — chave = VIDROS | ALUMÍNIO | MÁRMORE | PORTÃO.
   minMarginBySector?: Record<string, number>;
+  // Taxas da maquininha por modalidade (%) — taxa de cartão real do pedido
+  // (utils/cardFee.ts). Sem valor: usa a taxa embutida do Financeiro.
+  cardFeeRates?: import("./utils/cardFee").CardFeeRates;
 }
 
 // ---------------------------------------------

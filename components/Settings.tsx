@@ -8,6 +8,7 @@ import { createUser, uploadUserAvatar, updateUserProfile } from "../services/use
 import { getBankAccounts, createBankAccount, updateBankAccount } from "../services/bankAccountsServices";
 import { getCashFlowCategories, createCashFlowCategory, updateCashFlowCategory } from "../services/cashflowCategoriesServices";
 import { getCashFlowSettings, saveCashFlowSettings } from "../services/cashflowSettingsServices";
+import { PARCELAS } from "../utils/cardFee";
 import {
   formatMoneyInputBR,
   parseMoneyInputBR,
@@ -52,6 +53,8 @@ const Settings: React.FC<SettingsProps> = ({
   const [materialCostMode, setMaterialCostMode] = useState<"budgeted" | "cashflow">("budgeted");
   const [reliableDataStart, setReliableDataStart] = useState(DEFAULT_RELIABLE_START);
   const [minMarginBySector, setMinMarginBySector] = useState<Record<string, string>>({});
+  // Taxas da maquininha (%) por modalidade — chaves: debito, credito_vista, "2".."12".
+  const [cardRates, setCardRates] = useState<Record<string, string>>({});
   const [loadingCashflowConfig, setLoadingCashflowConfig] = useState(false);
   const [savingCashflowDefaults, setSavingCashflowDefaults] = useState(false);
 
@@ -92,6 +95,12 @@ const Settings: React.FC<SettingsProps> = ({
       setReliableDataStart(settingsRes.data.reliableDataStart || DEFAULT_RELIABLE_START);
       const mm = settingsRes.data.minMarginBySector || {};
       setMinMarginBySector(Object.fromEntries(Object.entries(mm).map(([k, v]) => [k, String(v)])));
+      const cr = settingsRes.data.cardFeeRates || {};
+      setCardRates({
+        ...(cr.debito != null ? { debito: String(cr.debito) } : {}),
+        ...(cr.credito_vista != null ? { credito_vista: String(cr.credito_vista) } : {}),
+        ...Object.fromEntries(Object.entries(cr.parcelado || {}).map(([k, v]) => [k, String(v)])),
+      });
     }
     setLoadingCashflowConfig(false);
   };
@@ -115,6 +124,15 @@ const Settings: React.FC<SettingsProps> = ({
           .filter(([, v]) => v.trim() !== "")
           .map(([k, v]) => [k, Number(v.replace(",", "."))])
       ),
+      cardFeeRates: (() => {
+        const toNum = (v?: string) => (v != null && v.trim() !== "" ? Number(v.replace(",", ".")) : undefined);
+        const parcelado = Object.fromEntries(
+          PARCELAS.map((n) => [String(n), toNum(cardRates[String(n)])]).filter(([, v]) => v != null)
+        ) as Record<string, number>;
+        const out = { debito: toNum(cardRates.debito), credito_vista: toNum(cardRates.credito_vista), parcelado };
+        const any = out.debito != null || out.credito_vista != null || Object.keys(parcelado).length > 0;
+        return any ? out : undefined;
+      })(),
     });
     setSavingCashflowDefaults(false);
     if (!r.ok) alert("Não foi possível salvar: " + (r.error?.message ?? "erro desconhecido"));
@@ -874,6 +892,32 @@ const Settings: React.FC<SettingsProps> = ({
                           setMinMarginBySector((prev) => ({ ...prev, [sec]: e.target.value.replace(/[^0-9,.]/g, "") }))
                         }
                         placeholder="Ex: 30"
+                        className={inputClass}
+                      />
+                    </div>
+                  ))}
+                </div>
+
+                <h3 className="text-sm font-semibold text-gray-700 mt-5 mb-1">Taxas da maquininha (%)</h3>
+                <p className="text-xs text-gray-500 mb-2">
+                  Taxa que a maquininha cobra de verdade em cada modalidade — usada no lucro do pedido, conforme a forma de
+                  cada recebimento. PIX, dinheiro, transferência e boleto não têm taxa; link de pagamento usa a de crédito à
+                  vista. A taxa embutida no preço continua sendo a do Financeiro. Campo vazio = usa a do Financeiro.
+                </p>
+                <div className="grid grid-cols-3 md:grid-cols-7 gap-3 max-w-4xl">
+                  {[
+                    { key: "debito", label: "Débito" },
+                    { key: "credito_vista", label: "Crédito à vista" },
+                    ...PARCELAS.map((n) => ({ key: String(n), label: `Crédito ${n}x` })),
+                  ].map(({ key, label }) => (
+                    <div key={key}>
+                      <label className="block text-xs font-semibold text-gray-500 mb-1">{label}</label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={cardRates[key] ?? ""}
+                        onChange={(e) => setCardRates((prev) => ({ ...prev, [key]: e.target.value.replace(/[^0-9,.]/g, "") }))}
+                        placeholder="Ex: 10,38"
                         className={inputClass}
                       />
                     </div>

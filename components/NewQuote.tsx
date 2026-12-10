@@ -37,6 +37,8 @@ import { createUniqueProduct } from "../utils/productPersistence";
 import { getCashFlow, updateCashFlowEntry } from "../services/cashFlowServices";
 import { absorbFixedCost, priceFromMargin } from "../utils/pricing";
 import { isMontagemItem, montagemCategoriaOf, montagemCategoryKey } from "../utils/montagemItem";
+import { computeCardFee, receiptsFromCashFlow, type CardFeeReceipt, type CardFeeRates } from "../utils/cardFee";
+import { getCashFlowSettings } from "../services/cashflowSettingsServices";
 import PortaEnrolarForm, { PortaPricing } from "./quote/PortaEnrolarForm";
 
 const normalizeText = (value: unknown) =>
@@ -430,6 +432,30 @@ const NewQuote: React.FC<NewQuoteProps> = ({
   const [uniquePickerOpen, setUniquePickerOpen] = useState(false);
   const [uniqueSector, setUniqueSector] = useState<UniqueSector | null>(null);
   const [paymentMethod, setPaymentMethod] = useState<Quote["paymentMethod"]>("Cartão");
+  // Taxa de cartão real (utils/cardFee.ts): taxas por modalidade
+  // (Configurações) + recebimentos já lançados quando é edição de um pedido.
+  const [cardFeeRates, setCardFeeRates] = useState<CardFeeRates | undefined>(undefined);
+  const [quoteReceipts, setQuoteReceipts] = useState<CardFeeReceipt[]>([]);
+  useEffect(() => {
+    if (currentUser?.role !== "Admin") return;
+    getCashFlowSettings().then((r) => r.ok && setCardFeeRates(r.data.cardFeeRates));
+    const id = editingQuote?.id;
+    if (!id) {
+      setQuoteReceipts([]);
+      return;
+    }
+    getCashFlow().then((r) => {
+      if (!r.ok) return;
+      setQuoteReceipts(
+        receiptsFromCashFlow(
+          (r.data ?? []).filter(
+            (e: any) => String(e.orcamentoId ?? "") === String(id) || e.subcategory === `quote:${id}`
+          )
+        )
+      );
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingQuote?.id, currentUser?.role]);
   const [discount, setDiscount] = useState<number>(0);
   const [discountMode, setDiscountMode] = useState<"percent" | "fixed">("percent");
   const [discountInput, setDiscountInput] = useState<string>("0");
@@ -2881,23 +2907,24 @@ const cardRate =
       normalizeText(e.name).includes(normalizeText("cartão"))
   )?.value || 0;
 
-// Taxa de cartão reduzida pelo desconto (desconto sempre vem da taxa do cartão)
-// % mode: taxa efetiva = cardRate - discountPercent
-const effectiveCardRate = discountMode === "percent"
-  ? Math.max(0, cardRate - discountPercent)
-  : cardRate;
-
 const commissionValue = totalPrice * (commissionRate / 100);
 const taxValue = totalPrice * (taxRate / 100);
-// Taxa de cartão sempre calculada (visível independente da forma de pagamento).
-// % mode: já reduzida pelo effectiveCardRate acima, sobre o total com desconto.
-// R$ mode: o comentário original já dizia "valor bruto da taxa - desconto em R$",
-// mas isso nunca tinha sido implementado — o desconto fixo só encolhia
-// proporcionalmente com o total (mesma taxa %), sem tirar nada da taxa de
-// cartão de fato, então ele saía inteiro do lucro em vez de vir da maquininha.
-const cardValue = discountMode === "percent"
-  ? totalPrice * (effectiveCardRate / 100)
-  : Math.max(0, grossTotal * (cardRate / 100) - discountValue);
+// Taxa de cartão REAL (utils/cardFee.ts). O preço já embute cardRate (taxa
+// do parcelamento máximo); a taxa real depende da forma de pagamento: PIX/
+// dinheiro = 0 (a sobra vira "Ganho pagamento à vista"), cartão = valor
+// passado × taxa da modalidade (desconto não reduz a taxa — sai do lucro).
+// Sem recebimento ainda: estimada pela forma escolhida no orçamento.
+// Antes: taxa embutida − desconto, qualquer que fosse a forma de pagamento.
+const cardFee = computeCardFee({
+  grossTotal,
+  discount: discountValue,
+  totalPrice,
+  embeddedRate: cardRate,
+  receipts: quoteReceipts,
+  quotePaymentMethod: String(paymentMethod || ""),
+  rates: cardFeeRates,
+});
+const cardValue = cardFee.realFee;
 
 // Custo fixo real embutido no preço de cada item (usa o % de custo fixo
 // específico do produto, não um % global genérico, para a margem bater
@@ -5515,9 +5542,9 @@ const handleSavePDF = async () => {
                   </span>
                 )}
               </div>
-              {discountMode === "percent" && discountPercent > 0 && (
-                <p className="text-xs text-gray-500">
-                  Taxa de cartão: {cardRate}% − {discountPercent}% desc. = {effectiveCardRate.toFixed(2)}% efetivo
+              {discountValue > 0 && (paymentMethod === "Cartão" || paymentMethod === "A Definir") && (
+                <p className="text-xs text-amber-600">
+                  Pagamento no cartão: o desconto sai do lucro (a maquininha cobra sobre o valor passado).
                 </p>
               )}
             </div>
@@ -5643,6 +5670,9 @@ const handleSavePDF = async () => {
                 commissionValue: catCommissionValue,
                 discountValue: catDiscountValue,
                 cardValue: catCardValue,
+                cardEstimated: cardFee.estimated && cardFee.cardAmount > 0,
+                cashGain: share * cardFee.cashGain,
+                cardDiscountWarning: cardFee.cardDiscountWarning,
                 fixedCostValue,
                 fixedCostPercent: catTotalPrice > 0 ? (fixedCostValue / catTotalPrice) * 100 : 0,
                 referralCommissionValue: catReferralCommissionValue,
@@ -5664,6 +5694,9 @@ const handleSavePDF = async () => {
             commissionValue: number;
             discountValue: number;
             cardValue: number;
+            cardEstimated: boolean;
+            cashGain: number;
+            cardDiscountWarning: boolean;
             fixedCostValue: number;
             fixedCostPercent: number;
             referralCommissionValue: number;
@@ -5756,16 +5789,21 @@ const handleSavePDF = async () => {
                     </div>
                   )}
                   {data.discountValue > 0 && (
-                    <div className="flex justify-between text-green-700">
+                    <div className="flex justify-between text-gray-700">
                       <span>Desconto:</span>
-                      <span className="font-medium">- R$ {fmt(data.discountValue)}</span>
+                      <span className="font-medium text-red-600">- R$ {fmt(data.discountValue)}</span>
                     </div>
                   )}
                   {data.cardValue > 0 && (
                     <div className="flex justify-between text-red-600">
-                      <span>Taxa de cartão:</span>
+                      <span>{data.cardEstimated ? "Taxa de cartão (estimada):" : "Taxa de cartão:"}</span>
                       <span className="font-medium">R$ {fmt(data.cardValue)}</span>
                     </div>
+                  )}
+                  {data.cardDiscountWarning && (
+                    <p className="text-xs text-amber-700 bg-amber-100 border border-amber-300 rounded px-2 py-1">
+                      ⚠ Desconto em pagamento no cartão reduz a margem
+                    </p>
                   )}
                   {data.fixedCostValue > 0 && (
                     <div className="flex justify-between text-gray-700">
@@ -5785,6 +5823,13 @@ const handleSavePDF = async () => {
                   <span>Preço total:</span>
                   <span>R$ {fmt(data.totalPrice)}</span>
                 </div>
+                {/* Informativo (já está no lucro): sobra da taxa embutida na parte paga à vista. */}
+                {data.cashGain > 0.004 && (
+                  <div className="flex justify-between text-green-700 px-2 mt-1">
+                    <span>Ganho à vista (já incluso no lucro):</span>
+                    <span className="font-medium">+ R$ {fmt(data.cashGain)}</span>
+                  </div>
+                )}
 
                 <div className={`flex justify-between font-bold border-t border-yellow-300 pt-2 mt-2 ${data.netProfit >= 0 ? "text-green-700" : "text-red-600"}`}>
                   <span>Lucro líquido estimado:</span>
@@ -5817,6 +5862,9 @@ const handleSavePDF = async () => {
                   commissionValue,
                   discountValue,
                   cardValue,
+                  cardEstimated: cardFee.estimated && cardFee.cardAmount > 0,
+                  cashGain: cardFee.cashGain,
+                  cardDiscountWarning: cardFee.cardDiscountWarning,
                   fixedCostValue,
                   fixedCostPercent: fixedCostEstimatePercent,
                   referralCommissionValue,

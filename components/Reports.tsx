@@ -7,6 +7,7 @@ import Dre from "./Dre";
 import Dfc from "./Dfc";
 import SalesReport from "./SalesReport";
 import ProductionReport from "./ProductionReport";
+import CardFeeReport from "./CardFeeReport";
 
 // ─── Helpers ────────────────────────────────────────────────
 const money = (v: number) =>
@@ -82,7 +83,7 @@ const inferSector = (item: any, byId: Record<string, any>): Sector => {
   return "MÁRMORE";
 };
 
-type Tab = "overview" | "revenue" | "expenses" | "profit" | "cashflow" | "dre" | "dfc" | "vendas" | "producao" | "balanco";
+type Tab = "overview" | "revenue" | "expenses" | "profit" | "cashflow" | "dre" | "dfc" | "vendas" | "producao" | "balanco" | "taxa_cartao";
 
 // Abas antigas (Visão Geral/Faturamento/Despesas/Lucro/Caixa) saem de
 // circulação com a DRE Gerencial, mas o código fica no projeto — partes
@@ -97,6 +98,8 @@ interface Props {
   cashFlow?: CashFlowEntry[] | null;
   products?: Product[] | null;
   onUpdateQuote?: (u: any) => Promise<{ ok: boolean; error?: any }>;
+  // Aba "Taxa de cartão" (antes × depois da regra nova) — só Admin.
+  isAdmin?: boolean;
 }
 
 // ─── Sub-components ─────────────────────────────────────────
@@ -123,7 +126,7 @@ const KpiCard = ({ label, value, sub, color, icon }: {
 );
 
 // ─── Main component ──────────────────────────────────────────
-const Reports: React.FC<Props> = ({ sales, quotes, cashFlow, products, onUpdateQuote }) => {
+const Reports: React.FC<Props> = ({ sales, quotes, cashFlow, products, onUpdateQuote, isAdmin = false }) => {
   const now = new Date();
   const [fromDate, setFromDate] = useState(toISO(new Date(now.getFullYear(), now.getMonth(), 1)));
   const [toDate, setToDate] = useState(toISO(now));
@@ -342,6 +345,7 @@ const Reports: React.FC<Props> = ({ sales, quotes, cashFlow, products, onUpdateQ
     { key: "dfc", label: "DFC", icon: "💧" },
     { key: "vendas", label: "Vendas", icon: "🛒" },
     { key: "producao", label: "Produção", icon: "🏭" },
+    ...(isAdmin ? ([{ key: "taxa_cartao", label: "Taxa de cartão", icon: "💳" }] as { key: Tab; label: string; icon: string }[]) : []),
     // { key: "balanco", label: "Balanço", icon: "⚖️" },
     ...(RELATORIOS_LEGADO
       ? ([
@@ -443,6 +447,8 @@ const Reports: React.FC<Props> = ({ sales, quotes, cashFlow, products, onUpdateQ
           <OpenOrders quotes={qs} sales={ss} cashFlow={cf} />
         </div>
       )}
+
+      {isAdmin && activeTab === "taxa_cartao" && <CardFeeReport quotes={qs} sales={ss} cashFlow={cf} />}
 
       {activeTab === "producao" && (
         <ProductionReport quotes={qs} sales={ss} cashFlow={cf} products={ps} fromDate={fromDate} toDate={toDate} />

@@ -1498,6 +1498,7 @@ if (
             cashFlow={cashFlow}
             products={products}
             onUpdateQuote={handleUpdateQuote}
+            isAdmin={currentUser?.role === "Admin"}
           />
         );
 

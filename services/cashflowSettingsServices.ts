@@ -10,6 +10,7 @@ const mapRow = (r: any): CashFlowSettings => ({
   reliableDataStart: r?.reliable_data_start ? String(r.reliable_data_start).slice(0, 10) : undefined,
   minMarginBySector:
     r?.min_margin_by_sector && typeof r.min_margin_by_sector === "object" ? r.min_margin_by_sector : undefined,
+  cardFeeRates: r?.card_fee_rates && typeof r.card_fee_rates === "object" ? r.card_fee_rates : undefined,
 });
 
 // Config de linha única — cria a linha na primeira leitura se ainda não existir.
@@ -36,6 +37,8 @@ export async function saveCashFlowSettings(settings: CashFlowSettings) {
   // Colunas da migração 2026-10-12 — só envia quando preenchidas.
   if (settings.reliableDataStart) payload.reliable_data_start = settings.reliableDataStart;
   if (settings.minMarginBySector) payload.min_margin_by_sector = settings.minMarginBySector;
+  // Coluna da migração 2026-12-10_taxas_maquininha — só envia quando preenchida.
+  if (settings.cardFeeRates) payload.card_fee_rates = settings.cardFeeRates;
 
   if (existing?.id) {
     const { data, error } = await supabase
