@@ -30,7 +30,8 @@ type Piece = {
   color: string;
 };
 
-const ConfettiCanvas: React.FC = () => {
+// Exportado: o card de aniversário (BirthdayCelebration) usa o mesmo confete.
+export const ConfettiCanvas: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   useEffect(() => {

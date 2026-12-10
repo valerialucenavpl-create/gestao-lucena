@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "./icons/Icon";
 import { View, User, Product } from "../types";
-import motivationalQuotes from "../data/motivationalQuotes";
+import motivationalQuotes, { INICIO_ROTACAO } from "../data/motivationalQuotes";
 import { supabase } from "../services/supabase";
 import { fetchAllClients } from "../services/clientsServices";
 import {
@@ -14,6 +14,7 @@ import {
 import AgendaCard from "./agenda/AgendaCard";
 import AgendaReminderCard from "./agenda/AgendaReminderCard";
 import MetaCelebration from "./common/MetaCelebration";
+import BirthdayCelebration, { birthdayKeyOf, isBirthdayToday } from "./common/BirthdayCelebration";
 import { getReceivables } from "../services/receivablesServices";
 import { getCashFlow } from "../services/cashFlowServices";
 import {
@@ -430,9 +431,17 @@ const Dashboard: React.FC<DashboardProps> = ({ setActiveView, currentUser }) => 
   }, [loadEmployeesLite]);
 
   // ------------------ frase do dia ------------------
+  // Uma frase por dia, na ordem da lista, a partir de INICIO_ROTACAO.
+  // Conta pela data LOCAL — antes usava o dia em UTC, então a frase trocava
+  // às 21h (horário de Brasília) em vez de à meia-noite.
   const quoteOfTheDay = useMemo(() => {
-    const dayNumber = Math.floor(Date.now() / 86400000);
-    const index = motivationalQuotes.length > 0 ? dayNumber % motivationalQuotes.length : 0;
+    const d = new Date();
+    const [sy, sm, sd] = INICIO_ROTACAO.split("-").map(Number);
+    const dayNumber = Math.round(
+      (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(sy, sm - 1, sd)) / 86400000
+    );
+    const n = motivationalQuotes.length;
+    const index = n > 0 ? ((dayNumber % n) + n) % n : 0;
     return motivationalQuotes[index] || "Hoje é dia de vender com propósito e foco.";
   }, []);
 
@@ -607,6 +616,30 @@ const Dashboard: React.FC<DashboardProps> = ({ setActiveView, currentUser }) => 
 
   const closeCelebration = useCallback(() => setCelebrationQueue((q) => q.slice(1)), []);
 
+  // ------------------ aniversário da usuária ------------------
+  // No dia do aniversário (components/common/BirthdayCelebration.tsx), a
+  // própria aniversariante vê a arte dela com confetes e balões ao entrar —
+  // uma vez por dia neste navegador. Teste: ?testeAniversario=Itauane
+  const [birthdayName, setBirthdayName] = useState<string | null>(null);
+  useEffect(() => {
+    const preview = new URLSearchParams(window.location.search).get("testeAniversario");
+    if (preview) {
+      setBirthdayName(preview);
+      return;
+    }
+    const name = currentUser?.name || "";
+    if (!isBirthdayToday(name)) return;
+    const d = new Date();
+    const key = `aniversarioVisto_${birthdayKeyOf(name)}_${d.getFullYear()}`;
+    try {
+      if (localStorage.getItem(key)) return;
+      localStorage.setItem(key, "1");
+    } catch {
+      // sem localStorage: ainda mostra, só não lembra
+    }
+    setBirthdayName(name);
+  }, [currentUser?.name]);
+
   // ------------------ ranking mensal ------------------
   const ranking = useMemo(() => {
     const rows = activeSellersWithGoals.map((s) => {
@@ -718,15 +751,23 @@ const Dashboard: React.FC<DashboardProps> = ({ setActiveView, currentUser }) => 
           onClose={closeCelebration}
         />
       )}
+      {birthdayName && (
+        <BirthdayCelebration name={birthdayName} onClose={() => setBirthdayName(null)} />
+      )}
       <AgendaReminderCard />
 
       {/* MENSAGEM DO DIA */}
       <div className="flex items-center justify-between gap-3 bg-primary-50 dark:bg-primary-950/40 border border-primary-200 dark:border-primary-800/60 rounded-lg px-4 py-2">
-        <p className="flex items-center gap-2 text-sm text-primary-900 dark:text-primary-100 italic truncate">
+        {/* Até 2 linhas (frases de até ~110 caracteres no celular) em vez
+            de cortar com "…" em uma linha só. Versículo já vem com aspas —
+            não coloca outras em volta. */}
+        <p className="flex items-center gap-2 text-sm text-primary-900 dark:text-primary-100 italic min-w-0">
           <Icon className="w-4 h-4 text-primary-600 dark:text-primary-300 shrink-0">
             <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
           </Icon>
-          <span className="truncate">"{quoteOfTheDay}"</span>
+          <span className="line-clamp-2 leading-snug">
+            {quoteOfTheDay.startsWith('"') ? quoteOfTheDay : `"${quoteOfTheDay}"`}
+          </span>
         </p>
         <span className="text-xs font-semibold text-primary-500 dark:text-primary-400 whitespace-nowrap">
           {todayLabel}
