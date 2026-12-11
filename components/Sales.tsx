@@ -219,22 +219,29 @@ const getComputedStatus = (sale: Sale): Exclude<FastStatus, "Todos"> => {
     return getSaleStatus(quote);
   };
 
-  // Ordem de cadastro — usada como desempate quando duas vendas caem no
-  // mesmo dia (o id do orçamento é sequencial, então o último cadastrado
-  // fica em cima entre os empates).
+  // Ordem de GERAÇÃO da venda — desempate dentro do mesmo dia: a última
+  // venda gerada fica no topo. Antes usava o id do orçamento, então uma venda
+  // gerada agora de um orçamento antigo (ex.: OS #936) ficava abaixo de vendas
+  // geradas mais cedo (#954, #958). O id da linha em "sales" é sequencial
+  // (cresce a cada venda gerada), então ele dá a ordem exata.
+  // Venda "virtual" (orçamento aprovado ainda sem linha em sales, id
+  // "quote-…") vem acima das geradas, pela hora da aprovação.
   const getRegistrationKey = (sale: any): number => {
-    const quoteId = Number(sale?.quoteId);
-    if (Number.isFinite(quoteId) && quoteId > 0) return quoteId;
-    const digits = String(sale?.id ?? "").replace(/\D/g, "");
-    return digits ? Number(digits) : 0;
+    const id = String(sale?.id ?? "");
+    if (id.startsWith("quote-")) {
+      const d = toDate(getSaleDate(sale));
+      return 1e15 + (d ? d.getTime() : 0);
+    }
+    const n = Number(id);
+    return Number.isFinite(n) ? n : 0;
   };
 
-  // Ordena pela data da compra (mais recente primeiro) — uma venda lançada
-  // hoje precisa aparecer no topo mesmo que o orçamento dela tenha um número
-  // mais antigo que outras já cadastradas. Sem data válida, cai pro fim.
+  // Ordena pelo DIA da compra (mais recente primeiro), como aparece no card
+  // (dia em UTC, igual a formatDateBR). Só o dia — a hora entra pelo
+  // desempate acima. Sem data válida, cai pro fim.
   const getDateKey = (sale: any): number => {
     const d = toDate(getSaleDate(sale));
-    return d ? d.getTime() : -Infinity;
+    return d ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : -Infinity;
   };
 
   const computedSales = useMemo<SaleWithComputed[]>(
