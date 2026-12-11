@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "./icons/Icon";
 import { View, User, Product } from "../types";
 import motivationalQuotes, { INICIO_ROTACAO } from "../data/motivationalQuotes";
+import { christmasQuotes, newYearQuotes } from "../data/christmasQuotes";
 import { supabase } from "../services/supabase";
 import { fetchAllClients } from "../services/clientsServices";
 import {
@@ -434,7 +435,34 @@ const Dashboard: React.FC<DashboardProps> = ({ setActiveView, currentUser }) => 
   // Uma frase por dia, na ordem da lista, a partir de INICIO_ROTACAO.
   // Conta pela data LOCAL — antes usava o dia em UTC, então a frase trocava
   // às 21h (horário de Brasília) em vez de à meia-noite.
+  // Fim de ano: faixa azul com tema especial.
+  //  - 1º a 25/12: Natal (neve + 🎄 + frase natalina do dia).
+  //  - 26/12 a 10/01: Ano Novo (brilhos dourados + 🥂 + frase de ano novo).
+  // Teste: ?testeData=2026-12-28 simula essa data na faixa.
+  const seasonal = useMemo((): { kind: "natal" | "anoNovo"; quote: string } | null => {
+    const preview = new URLSearchParams(window.location.search).get("testeData");
+    let d = new Date();
+    if (preview && /^\d{4}-\d{2}-\d{2}$/.test(preview)) {
+      const [y, m, day] = preview.split("-").map(Number);
+      d = new Date(y, m - 1, day);
+    }
+    const month = d.getMonth();
+    const day = d.getDate();
+    if (month === 11 && day <= 25) {
+      return { kind: "natal", quote: christmasQuotes[day - 1] || christmasQuotes[0] };
+    }
+    if (month === 11) {
+      return { kind: "anoNovo", quote: newYearQuotes[day - 26] || newYearQuotes[0] };
+    }
+    if (month === 0 && day <= 10) {
+      return { kind: "anoNovo", quote: newYearQuotes[6 + day - 1] || newYearQuotes[6] };
+    }
+    return null;
+  }, []);
+  const isChristmas = seasonal?.kind === "natal";
+
   const quoteOfTheDay = useMemo(() => {
+    if (seasonal) return seasonal.quote;
     const d = new Date();
     const [sy, sm, sd] = INICIO_ROTACAO.split("-").map(Number);
     const dayNumber = Math.round(
@@ -443,7 +471,7 @@ const Dashboard: React.FC<DashboardProps> = ({ setActiveView, currentUser }) => 
     const n = motivationalQuotes.length;
     const index = n > 0 ? ((dayNumber % n) + n) % n : 0;
     return motivationalQuotes[index] || "Hoje é dia de vender com propósito e foco.";
-  }, []);
+  }, [seasonal]);
 
   // ------------------ mês atual ------------------
   const now = new Date();
@@ -757,6 +785,42 @@ const Dashboard: React.FC<DashboardProps> = ({ setActiveView, currentUser }) => 
       <AgendaReminderCard />
 
       {/* MENSAGEM DO DIA */}
+      {seasonal ? (
+        <div className="relative overflow-hidden flex items-center justify-between gap-3 rounded-lg px-4 py-3 bg-gradient-to-r from-blue-900 via-blue-700 to-blue-900 border border-blue-400/40 shadow-md">
+          <style>{`
+            @keyframes natalNeve {
+              0% { transform: translateY(-12px); opacity: 0; }
+              15% { opacity: 1; }
+              100% { transform: translateY(70px); opacity: 0; }
+            }
+          `}</style>
+          {Array.from({ length: 22 }).map((_, i) => (
+            <span
+              key={i}
+              aria-hidden="true"
+              className={`pointer-events-none absolute top-0 select-none ${
+                isChristmas ? "text-white/80" : i % 2 ? "text-amber-300" : "text-yellow-200"
+              }`}
+              style={{
+                left: `${(i * 37) % 100}%`,
+                fontSize: `${8 + ((i * 7) % 8)}px`,
+                animation: `natalNeve ${4 + ((i * 3) % 5)}s linear ${(i * 0.7) % 5}s infinite`,
+              }}
+            >
+              {isChristmas ? "❄" : "✦"}
+            </span>
+          ))}
+          <p className="relative flex items-center gap-2 text-sm text-white italic min-w-0">
+            <span className="text-lg shrink-0" aria-hidden="true">{isChristmas ? "🎄" : "🥂"}</span>
+            <span className="line-clamp-2 leading-snug">
+              {quoteOfTheDay.startsWith('"') ? quoteOfTheDay : `"${quoteOfTheDay}"`}
+            </span>
+          </p>
+          <span className="relative text-xs font-semibold text-blue-100 whitespace-nowrap">
+            {todayLabel}
+          </span>
+        </div>
+      ) : (
       <div className="flex items-center justify-between gap-3 bg-primary-50 dark:bg-primary-950/40 border border-primary-200 dark:border-primary-800/60 rounded-lg px-4 py-2">
         {/* Até 2 linhas (frases de até ~110 caracteres no celular) em vez
             de cortar com "…" em uma linha só. Versículo já vem com aspas —
@@ -773,6 +837,7 @@ const Dashboard: React.FC<DashboardProps> = ({ setActiveView, currentUser }) => 
           {todayLabel}
         </span>
       </div>
+      )}
 
       {/* CARDS */}
       <div className={`grid grid-cols-1 sm:grid-cols-2 gap-6 lg:grid-cols-4`}>
