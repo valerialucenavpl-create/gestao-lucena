@@ -431,6 +431,8 @@ const NewQuote: React.FC<NewQuoteProps> = ({
   }, [allProducts, createdUniqueProducts, usedUniqueKey]);
   const [uniquePickerOpen, setUniquePickerOpen] = useState(false);
   const [uniqueSector, setUniqueSector] = useState<UniqueSector | null>(null);
+  const [uniqueReuseOpen, setUniqueReuseOpen] = useState(false);
+  const [uniqueReuseSearch, setUniqueReuseSearch] = useState("");
   const [paymentMethod, setPaymentMethod] = useState<Quote["paymentMethod"]>("Cartão");
   // Taxa de cartão real (utils/cardFee.ts): taxas por modalidade
   // (Configurações) + recebimentos já lançados quando é edição de um pedido.
@@ -1520,12 +1522,53 @@ const NewQuote: React.FC<NewQuoteProps> = ({
     onProductCreated?.(product);
     setUniqueSector(null);
     if (!sector) return;
-    setActiveCategory(sector.tab);
-    if (sector.tab === "GRANITO") { setMrProductSearch(""); setMrSelectedProductId(product.id); }
-    else if (sector.tab === "VIDROS") { setGwProductSearch(""); setGwSelectedProduct(product.id); }
-    else if (sector.tab === "ALUMINIO") { setAlProductSearch(""); setAlSelectedProductId(product.id); }
+    openProductInTab(product, sector.tab);
+  };
+
+  // Abre a aba do setor com o produto já selecionado.
+  const openProductInTab = (product: Product, tab: "GRANITO" | "VIDROS" | "ALUMINIO" | "ACESSORIOS") => {
+    setActiveCategory(tab);
+    if (tab === "GRANITO") { setMrProductSearch(""); setMrSelectedProductId(product.id); }
+    else if (tab === "VIDROS") { setGwProductSearch(""); setGwSelectedProduct(product.id); }
+    else if (tab === "ALUMINIO") { setAlProductSearch(""); setAlSelectedProductId(product.id); }
     else { setAcProductSearch(""); setAcSelectedProductId(product.id); }
     setTimeout(() => itemFormRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
+
+  // Aproveitar um produto único já criado (em outro orçamento): ele passa a
+  // aparecer nos seletores deste orçamento e já abre selecionado na aba do
+  // setor dele — o mesmo caminho de quando se cria um novo.
+  const existingUniqueProducts = useMemo(
+    () =>
+      allProducts
+        .filter((p) => p.isUnique)
+        .sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "pt-BR")),
+    [allProducts]
+  );
+  const filteredExistingUnique = useMemo(() => {
+    const s = normalizeText(uniqueReuseSearch.trim());
+    if (!s) return existingUniqueProducts;
+    return existingUniqueProducts.filter((p) =>
+      normalizeText(`${p.name || ""} ${p.category || ""}`).includes(s)
+    );
+  }, [existingUniqueProducts, uniqueReuseSearch]);
+
+  const tabForCategory = (category?: string): "GRANITO" | "VIDROS" | "ALUMINIO" | "ACESSORIOS" => {
+    const cat = normalizeText(category || "");
+    if (cat === "MARMORE") return "GRANITO";
+    if (cat.includes("VIDRO")) return "VIDROS";
+    if (cat.includes("ALUMINIO")) return "ALUMINIO";
+    return "ACESSORIOS";
+  };
+
+  const handleReuseUniqueProduct = (product: Product) => {
+    setCreatedUniqueProducts((prev) =>
+      prev.some((p) => String(p.id) === String(product.id)) ? prev : [...prev, product]
+    );
+    setUniquePickerOpen(false);
+    setUniqueReuseOpen(false);
+    setUniqueReuseSearch("");
+    openProductInTab(product, tabForCategory(product.category));
   };
 
 const categories = [
@@ -3896,23 +3939,72 @@ const handleSavePDF = async () => {
       {/* PRODUCT BUILDER + CATEGORIAS EM CARDS */}
       <div ref={itemFormRef} className="bg-white p-6 rounded-xl shadow-md scroll-mt-4">
         {uniquePickerOpen && (
-          <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setUniquePickerOpen(false)}>
+          <div
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4"
+            onClick={() => { setUniquePickerOpen(false); setUniqueReuseOpen(false); setUniqueReuseSearch(""); }}
+          >
             <div className="w-full max-w-3xl rounded-2xl bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
               <div className="mb-4 flex items-start justify-between gap-4">
                 <div>
-                  <h3 className="text-lg font-semibold text-gray-900">Produto único</h3>
+                  <h3 className="text-lg font-semibold text-gray-900">
+                    {uniqueReuseOpen ? "Aproveitar produto único já criado" : "Produto único"}
+                  </h3>
                   <p className="text-sm text-gray-500">
-                    Fica registrado só para este orçamento (não entra na grade de produtos fixos). Escolha o setor:
+                    {uniqueReuseOpen
+                      ? "Escolha um produto único que você já criou em outro orçamento:"
+                      : "Fica registrado só para este orçamento (não entra na grade de produtos fixos). Escolha o setor:"}
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setUniquePickerOpen(false)}
+                  onClick={() => { setUniquePickerOpen(false); setUniqueReuseOpen(false); setUniqueReuseSearch(""); }}
                   className="rounded-full border border-gray-300 px-3 py-1 text-sm text-gray-600 hover:bg-gray-100"
                 >
                   Fechar
                 </button>
               </div>
+              {uniqueReuseOpen ? (
+                <div>
+                  <input
+                    type="text"
+                    autoFocus
+                    value={uniqueReuseSearch}
+                    onChange={(e) => setUniqueReuseSearch(e.target.value)}
+                    placeholder="Buscar por nome ou categoria..."
+                    className="mb-3 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-primary-400 focus:outline-none"
+                  />
+                  <div className="max-h-[50vh] overflow-y-auto rounded-lg border border-gray-200 divide-y divide-gray-100">
+                    {filteredExistingUnique.length === 0 ? (
+                      <p className="px-4 py-6 text-center text-sm text-gray-500">Nenhum produto único encontrado.</p>
+                    ) : (
+                      filteredExistingUnique.map((p) => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => handleReuseUniqueProduct(p)}
+                          className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left hover:bg-primary-50"
+                        >
+                          <span className="min-w-0">
+                            <span className="block text-sm font-semibold text-gray-800">{p.name}</span>
+                            <span className="block text-[11px] text-gray-500">{p.category || "Sem categoria"}</span>
+                          </span>
+                          <span className="shrink-0 rounded-lg border border-primary-300 bg-primary-50 px-3 py-1 text-xs font-semibold text-primary-700">
+                            Aproveitar
+                          </span>
+                        </button>
+                      ))
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => { setUniqueReuseOpen(false); setUniqueReuseSearch(""); }}
+                    className="mt-3 text-sm font-semibold text-primary-700 hover:underline"
+                  >
+                    ← Voltar e criar um novo
+                  </button>
+                </div>
+              ) : (
+              <>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 {UNIQUE_SECTORS.map((sector) => (
                   <button
@@ -3929,6 +4021,18 @@ const handleSavePDF = async () => {
                   </button>
                 ))}
               </div>
+              <div className="mt-4 border-t border-gray-200 pt-4">
+                <button
+                  type="button"
+                  onClick={() => setUniqueReuseOpen(true)}
+                  disabled={existingUniqueProducts.length === 0}
+                  className="flex w-full items-center justify-center gap-2 rounded-xl border-2 border-dashed border-primary-300 bg-primary-50/50 px-4 py-3 text-sm font-semibold text-primary-700 transition hover:bg-primary-50 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  ♻️ Aproveitar produto único já criado ({existingUniqueProducts.length})
+                </button>
+              </div>
+              </>
+              )}
             </div>
           </div>
         )}
