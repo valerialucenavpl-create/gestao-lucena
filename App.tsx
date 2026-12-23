@@ -75,6 +75,21 @@ import {
   FreightConfig,
 } from "./types";
 
+// Lê o Caixa repetindo enquanto vier erro ou vazio. Em outro computador /
+// rede mais lenta, a primeira leitura às vezes sai antes do token de login
+// estar anexado e o RLS devolve 0 linhas SEM erro — o Caixa ficava vazio e
+// o histórico de pagamento das OS não aparecia (orçamentos e produtos já
+// tinham essa segunda tentativa; o Caixa não). Devolve null se nunca vier
+// nada, pra quem chama não apagar o que já estava na tela.
+async function loadCashFlowWithRetry(attempts = 4): Promise<CashFlowEntry[] | null> {
+  for (let i = 0; i < attempts; i++) {
+    const r = await getCashFlow();
+    if (r.ok && Array.isArray(r.data) && r.data.length > 0) return r.data;
+    if (i < attempts - 1) await new Promise((resolve) => setTimeout(resolve, 800 * (i + 1)));
+  }
+  return null;
+}
+
 const USERS_TABLE = "users";
 const CLIENTS_TABLE = "clients";
 const INVENTORY_TABLE = "inventory";
@@ -608,7 +623,7 @@ const App: React.FC = () => {
       setSales(mapped);
     });
 
-    getCashFlow().then((r) => r.ok && setCashFlow(r.data ?? []));
+    loadCashFlowWithRetry().then((data) => data && setCashFlow(data));
   }, [authResolved]);
 
   // Tempo real: orçamentos, vendas e clientes atualizam sozinhos em todas as
@@ -649,9 +664,11 @@ const App: React.FC = () => {
     // Cashflow entra aqui também: a tela de detalhe de um orçamento mostra
     // "Recebido/Pendente" a partir do cashflow — sem isso, registrar um
     // pagamento em outra aba não refletia na tela do orçamento já aberta.
+    // Resposta vazia não substitui a lista (ver loadCashFlowWithRetry) —
+    // senão voltar para a aba com o token ainda renovando zerava o Caixa.
     const reloadCashFlow = async () => {
-      const r = await getCashFlow();
-      if (r.ok) setCashFlow(r.data ?? []);
+      const data = await loadCashFlowWithRetry(2);
+      if (data) setCashFlow(data);
     };
 
     const reloadAll = () => {
