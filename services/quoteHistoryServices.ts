@@ -72,3 +72,29 @@ export async function createQuoteHistoryEntry(
 
   return { ok: true, data };
 }
+
+// -------------------------------------------------------
+// HORÁRIOS DO HISTÓRICO DE TODOS OS ORÇAMENTOS (sem o snapshot)
+// Usado pra ordenar o painel de Vendas pela hora em que a venda foi gerada.
+// -------------------------------------------------------
+export type QuoteHistoryTime = { quote_id: number; created_at: string; event_type: string | null };
+
+export async function getQuoteHistoryTimes(): Promise<QuoteHistoryTime[]> {
+  const PAGE = 1000;
+  const all: QuoteHistoryTime[] = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase
+      .from("quote_history")
+      .select("quote_id, created_at, event_type")
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) {
+      console.error("Erro ao carregar horários do histórico:", error);
+      break;
+    }
+    const rows = (data ?? []) as QuoteHistoryTime[];
+    all.push(...rows);
+    if (rows.length < PAGE) break;
+  }
+  return all;
+}

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { CashFlowEntry, Client, Quote, Sale, User } from "../types";
 import { createSale, deleteSale, updateSale } from "../services/salesServices";
 import { updateQuote } from "../services/quotesServices";
-import { createQuoteHistoryEntry } from "../services/quoteHistoryServices";
+import { createQuoteHistoryEntry, getQuoteHistoryTimes, QuoteHistoryTime } from "../services/quoteHistoryServices";
 import { updateReceivableDueDate } from "../services/receivablesServices";
 import { getSaleStatus } from "../utils/saleStatus";
 import DateInputModal from "./common/DateInputModal";
@@ -219,45 +219,71 @@ const getComputedStatus = (sale: Sale): Exclude<FastStatus, "Todos"> => {
     return getSaleStatus(quote);
   };
 
-  // Ordem de GERAÇÃO da venda: a última venda gerada fica no topo, qualquer
-  // que seja a data da compra. Antes agrupava pelo dia da compra, e uma venda
-  // gerada hoje de um orçamento antigo (mantendo a data do orçamento) caía no
-  // meio da lista. O id da linha em "sales" é sequencial (cresce a cada venda
-  // gerada), então ele dá a ordem exata.
+  // Ordem de GERAÇÃO da venda: a última gerada fica no topo, pela HORA em
+  // que foi gerada, qualquer que seja a data da compra. A hora vem do
+  // histórico do pedido (tabela quote_history):
+  //  1) evento "Venda gerada" (botão Gerar Venda) — hora exata;
+  //  2) sem esse evento (ex.: aprovado pelo status/formulário): último
+  //     registro do histórico no dia da aprovação;
+  //  3) sem histórico: o dia da aprovação/compra.
+  // Empate: id da linha em "sales" (sequencial, cresce a cada venda gerada).
+  const [historyTimes, setHistoryTimes] = useState<QuoteHistoryTime[]>([]);
+  useEffect(() => {
+    let alive = true;
+    getQuoteHistoryTimes().then((rows) => { if (alive && rows.length > 0) setHistoryTimes(rows); });
+    return () => { alive = false; };
+  }, [localSales.length]);
+
+  const historyByQuote = useMemo(() => {
+    const map = new Map<string, { generated: number; times: number[] }>();
+    historyTimes.forEach((h) => {
+      const t = new Date(h.created_at).getTime();
+      if (!Number.isFinite(t)) return;
+      const key = String(h.quote_id);
+      const cur = map.get(key) ?? { generated: 0, times: [] };
+      if (h.event_type === "venda_gerada") cur.generated = Math.max(cur.generated, t);
+      cur.times.push(t);
+      map.set(key, cur);
+    });
+    return map;
+  }, [historyTimes]);
+
+  const localDayKey = (t: number) => {
+    const d = new Date(t);
+    return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  };
+
+  const getGeneratedAt = (sale: any): number => {
+    const quoteId = getSaleQuoteId(sale);
+    const quote = getQuote(quoteId);
+    const h = historyByQuote.get(String(quoteId));
+    if (h && h.generated > 0) return h.generated;
+    // Dia da aprovação (ou da compra) — gravado como dia "puro" em UTC.
+    const raw = (quote as any)?.approvedAt || getSaleDate(sale);
+    const d = toDate(raw);
+    if (!d) return -Infinity;
+    const dayStart = new Date(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()).getTime();
+    if (h) {
+      const sameDay = h.times.filter((t) => localDayKey(t) === localDayKey(dayStart));
+      if (sameDay.length > 0) return Math.max(...sameDay);
+    }
+    return dayStart;
+  };
+
   const getRegistrationKey = (sale: any): number => {
     const n = Number(String(sale?.id ?? ""));
     return Number.isFinite(n) ? n : 0;
   };
 
-  // Dia da compra/aprovação (UTC, igual a formatDateBR) — só para encaixar as
-  // vendas "virtuais" (orçamento aprovado sem "Gerar venda", id "quote-…"),
-  // que não têm número de geração.
-  const getDateKey = (sale: any): number => {
-    const d = toDate(getSaleDate(sale));
-    return d ? Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()) : -Infinity;
-  };
-
   const computedSales = useMemo<SaleWithComputed[]>(() => {
-    const all = localSales.map((sale) => ({
-      ...sale,
-      computedStatus: getComputedStatus(sale),
+    const keyed = localSales.map((sale) => ({
+      sale: { ...sale, computedStatus: getComputedStatus(sale) } as SaleWithComputed,
+      at: getGeneratedAt(sale),
+      reg: getRegistrationKey(sale),
     }));
-    const isVirtual = (s: any) => String(s?.id ?? "").startsWith("quote-");
-    // Geradas: pela ordem de geração (última em cima).
-    const real = all.filter((s) => !isVirtual(s)).sort((a, b) => getRegistrationKey(b) - getRegistrationKey(a));
-    // Virtuais: pelo dia da aprovação (mais recente em cima).
-    const virtual = all.filter(isVirtual).sort((a, b) => getDateKey(b) - getDateKey(a));
-    // Intercala: uma virtual entra antes da próxima gerada quando foi aprovada
-    // no mesmo dia ou depois da data dela.
-    const out: SaleWithComputed[] = [];
-    let i = 0;
-    let j = 0;
-    while (i < real.length || j < virtual.length) {
-      if (j < virtual.length && (i >= real.length || getDateKey(virtual[j]) >= getDateKey(real[i]))) out.push(virtual[j++]);
-      else out.push(real[i++]);
-    }
-    return out;
-  }, [localSales, safeQuotes, safeCashFlow]);
+    keyed.sort((a, b) => (b.at - a.at) || (b.reg - a.reg));
+    return keyed.map((k) => k.sale);
+  }, [localSales, safeQuotes, safeCashFlow, historyByQuote]);
 
   // Filtro por data específica (De/Até) tem prioridade sobre o mês em
   // exibição — se algum dos dois campos estiver preenchido, ignora o
