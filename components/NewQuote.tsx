@@ -1686,6 +1686,38 @@ const categories = [
     setter([...currentPieces, { id: Date.now().toString(), length: 0, width: 0, quantity: 1 }]);
   };
 
+  // Teclado nas medidas do mármore:
+  //  - TAB na Qtd pula pra Altura da linha de baixo; na última linha (já
+  //    preenchida) cria a linha nova sozinho — sem clicar em "+ Adicionar medida".
+  //  - ENTER em qualquer campo da medida = "Adicionar produto de mármore".
+  const focusMrPiece = (index: number) => {
+    setTimeout(() => {
+      const el = document.querySelector<HTMLInputElement>(`input[data-mr-row="${index}"][data-mr-field="length"]`);
+      el?.focus();
+      el?.select();
+    }, 0);
+  };
+  const handleMrPieceKeyDown = (e: React.KeyboardEvent<HTMLInputElement>, index: number, field: "length" | "width" | "quantity") => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      handleAddMarmoreItem();
+      return;
+    }
+    if (e.key !== "Tab" || e.shiftKey || field !== "quantity") return;
+    const isLast = index === mrPieces.length - 1;
+    if (!isLast) {
+      e.preventDefault();
+      focusMrPiece(index + 1);
+      return;
+    }
+    const row = mrPieces[index];
+    if (row && row.length > 0 && row.width > 0) {
+      e.preventDefault();
+      addPiece(setMrPieces, mrPieces);
+      focusMrPiece(index + 1);
+    }
+  };
+
   const removePiece = (index: number, setter: React.Dispatch<React.SetStateAction<any[]>>, currentPieces: any[]) => {
     if (currentPieces.length > 1) {
       const newPieces = [...currentPieces];
@@ -4288,6 +4320,9 @@ const handleSavePDF = async () => {
                       <input
                         type="number"
                         value={piece.length || ""}
+                        data-mr-row={index}
+                        data-mr-field="length"
+                        onKeyDown={(e) => handleMrPieceKeyDown(e, index, "length")}
                         onChange={(e) =>
                           updatePiece(index, "length", parseFloat(e.target.value), setMrPieces, mrPieces)
                         }
@@ -4299,6 +4334,7 @@ const handleSavePDF = async () => {
                       <input
                         type="number"
                         value={piece.width || ""}
+                        onKeyDown={(e) => handleMrPieceKeyDown(e, index, "width")}
                         onChange={(e) =>
                           updatePiece(index, "width", parseFloat(e.target.value), setMrPieces, mrPieces)
                         }
@@ -4310,6 +4346,7 @@ const handleSavePDF = async () => {
                       <input
                         type="number"
                         value={piece.quantity}
+                        onKeyDown={(e) => handleMrPieceKeyDown(e, index, "quantity")}
                         onChange={(e) =>
                           updatePiece(index, "quantity", parseInt(e.target.value), setMrPieces, mrPieces)
                         }
@@ -4330,6 +4367,8 @@ const handleSavePDF = async () => {
 
                     {mrPieces.length > 1 && (
                       <button
+                        type="button"
+                        tabIndex={-1}
                         onClick={() => removePiece(index, setMrPieces, mrPieces)}
                         className="absolute -right-8 top-2 text-red-500 hover:text-red-700 transition-colors"
                         title="Remover medida"
@@ -4670,7 +4709,20 @@ const handleSavePDF = async () => {
                 setMrExtraHoursDraft((prev) => (prev ? { ...prev, [key]: { ...prev[key], [field]: value } } : prev));
               return (
                 <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setMrExtraHoursDraft(null)}>
-                  <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                  <div
+                    className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl"
+                    onClick={(e) => e.stopPropagation()}
+                    onKeyDown={(e) => {
+                      // ENTER = Salvar horas; ESC = fechar
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        setMrExtraHours(draftLines.length > 0 ? mrExtraHoursDraft : null);
+                        setMrExtraHoursDraft(null);
+                      } else if (e.key === "Escape") {
+                        setMrExtraHoursDraft(null);
+                      }
+                    }}
+                  >
                     <div className="mb-4 flex items-start justify-between gap-4">
                       <div>
                         <h3 className="text-lg font-semibold text-gray-900">Horas de serviço extras</h3>
@@ -6212,7 +6264,7 @@ const handleSavePDF = async () => {
 
       {/* ── MODAL: CONFIRMAÇÃO DE ITEM FALTANTE ── */}
       {missingItemsConfirm && (
-        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4">
+        <div key={missingItemsConfirm.message} className="fixed inset-0 bg-black/60 flex items-center justify-center z-[60] p-4">
           <div className="bg-white rounded-xl shadow-2xl p-6 w-full max-w-sm">
             <div className="flex items-start gap-3 mb-4">
               <div className="w-10 h-10 rounded-full bg-amber-100 flex items-center justify-center flex-shrink-0">
@@ -6245,6 +6297,7 @@ const handleSavePDF = async () => {
                   setMissingItemsConfirm(null);
                   confirm();
                 }}
+                autoFocus
                 className="px-4 py-2 bg-amber-500 text-white rounded-lg hover:bg-amber-600 font-semibold text-sm"
               >
                 Continuar assim mesmo
