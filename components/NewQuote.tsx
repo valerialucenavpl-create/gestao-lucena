@@ -17,7 +17,29 @@ import {
   FreightRate,
   FreightConfig,
   CashFlowEntry,
+  ExtraHours,
 } from "../types";
+
+// Horas de serviço extras (aba Mármore): entram PELO CUSTO, sem margem —
+// o valor somado no item é exatamente pessoas × horas × valor/hora.
+const EXTRA_HOURS_ROLES: { key: keyof ExtraHours; role: string; group: "Produção" | "Instalação"; label: string }[] = [
+  { key: "prodProf", role: "Profissional (produção) (extra)", group: "Produção", label: "Profissional" },
+  { key: "prodHelp", role: "Ajudante (produção) (extra)", group: "Produção", label: "Ajudante" },
+  { key: "instProf", role: "Profissional (instalação) (extra)", group: "Instalação", label: "Profissional" },
+  { key: "instHelp", role: "Ajudante (instalação) (extra)", group: "Instalação", label: "Ajudante" },
+];
+const extraHoursLines = (eh: ExtraHours | null | undefined): QuoteItemLaborLine[] => {
+  if (!eh) return [];
+  const out: QuoteItemLaborLine[] = [];
+  EXTRA_HOURS_ROLES.forEach(({ key, role }) => {
+    const l = eh[key];
+    const count = Number(l?.count) > 0 ? Number(l.count) : 1;
+    const hours = Number(l?.hours) || 0;
+    const rate = Number(l?.rate) || 0;
+    if (hours > 0 && rate > 0) out.push({ role, count, hours, rate, total: count * hours * rate });
+  });
+  return out;
+};
 import { generateQuotePDF, PDFOptions, cityFromAddress } from "../utils/generateQuotePDF";
 import { quotePdfFileName } from "../utils/pdfFileName";
 import { Icon } from "./icons/Icon";
@@ -691,6 +713,9 @@ const NewQuote: React.FC<NewQuoteProps> = ({
   const [mrAccessories, setMrAccessories] = useState<
     { id: string; productId: string; name: string; quantity: number; price: number; cost: number }[]
   >([]);
+  // Horas de serviço extras da peça de mármore (ver EXTRA_HOURS_ROLES).
+  const [mrExtraHours, setMrExtraHours] = useState<ExtraHours | null>(null);
+  const [mrExtraHoursDraft, setMrExtraHoursDraft] = useState<ExtraHours | null>(null);
 
   // ACESSÓRIOS / PRODUTOS PRONTOS (categoria "ACESSORIO DE MOTOR" — produtos
   // soltos, sem fórmula de medida: controles, fechaduras, cremalheiras, etc.)
@@ -1500,12 +1525,33 @@ const NewQuote: React.FC<NewQuoteProps> = ({
   const gwAcessorioVidroTotal = gwAcessoriosVidro.reduce((s, a) => s + (Number(a.price) || 0), 0);
   const acMontagemTotal = acMontagens.reduce((s, m) => s + (Number(m.price) || 0), 0);
   const mrAccessoryTotal = mrAccessories.reduce((s, a) => s + (Number(a.price) || 0), 0);
+  const mrExtraHoursLines = useMemo(() => extraHoursLines(mrExtraHours), [mrExtraHours]);
+  const mrExtraHoursCost = mrExtraHoursLines.reduce((s, l) => s + l.total, 0);
 
   const mrLivePrice = useMemo(() => {
     const calc = getMarmoreCalculations();
     if (!calc) return null;
-    return calc.totalPrice + mrMontagemTotal + mrCubaTotal + mrAccessoryTotal;
-  }, [mrSelectedProductId, mrPieces, selectedColor, products, rawMaterials, mrMontagemTotal, mrCubaTotal, mrAccessoryTotal]);
+    return calc.totalPrice + mrMontagemTotal + mrCubaTotal + mrAccessoryTotal + mrExtraHoursCost;
+  }, [mrSelectedProductId, mrPieces, selectedColor, products, rawMaterials, mrMontagemTotal, mrCubaTotal, mrAccessoryTotal, mrExtraHoursCost]);
+
+  // Abre a tela de horas extras: começa do que já foi lançado; se nada,
+  // valor/hora vem do cadastro do produto (instalação sem valor usa o da
+  // produção).
+  const openMrExtraHours = () => {
+    if (mrExtraHours) {
+      setMrExtraHoursDraft(JSON.parse(JSON.stringify(mrExtraHours)));
+      return;
+    }
+    const p = products.find((pp) => pp.id === mrSelectedProductId);
+    const profRate = Number(p?.professionalRate || 0) || Number(p?.hourlyRate || 0);
+    const helpRate = Number(p?.helperRate || 0);
+    setMrExtraHoursDraft({
+      prodProf: { count: 1, hours: 0, rate: profRate },
+      prodHelp: { count: 1, hours: 0, rate: helpRate },
+      instProf: { count: 1, hours: 0, rate: Number(p?.instProfRate || 0) || profRate },
+      instHelp: { count: 1, hours: 0, rate: Number(p?.instHelpRate || 0) || helpRate },
+    });
+  };
 
   // ============================
   // Salva o produto único (fora da grade fixa), abre a aba do setor com ele
@@ -2014,8 +2060,12 @@ const categories = [
     const accessoryPriceTotal = mrAccessories.reduce((s, a) => s + (Number(a.price) || 0), 0);
     const accessoryCostTotal = mrAccessories.reduce((s, a) => s + (Number(a.cost) || 0), 0);
 
-    const finalPrice = calc.totalPrice + montagemPriceTotal + cubaPriceTotal + accessoryPriceTotal;
-    const totalCost = calc.totalCost + assemblyCost + cubaCostTotal + accessoryCostTotal;
+    // Horas extras: pelo custo, sem margem (preço = custo).
+    const extraLaborLines = extraHoursLines(mrExtraHours);
+    const extraLaborCost = extraLaborLines.reduce((s, l) => s + l.total, 0);
+
+    const finalPrice = calc.totalPrice + montagemPriceTotal + cubaPriceTotal + accessoryPriceTotal + extraLaborCost;
+    const totalCost = calc.totalCost + assemblyCost + cubaCostTotal + accessoryCostTotal + extraLaborCost;
 
     // Cuba e Acessório de Mármore entram como linhas de "matéria-prima" no
     // detalhamento (painel Admin) — antes só somavam no CMV total sem
@@ -2051,6 +2101,9 @@ const categories = [
     mrAccessories.forEach((a) => {
       detalhamentoLines.push(`Acessório: ${a.name} (${a.quantity}x) — R$ ${a.price.toFixed(2)}`);
     });
+    extraLaborLines.forEach((l) => {
+      detalhamentoLines.push(`Horas extras: ${l.role.replace(" (extra)", "")} — ${l.count}x ${l.hours}h — R$ ${l.total.toFixed(2)}`);
+    });
     if (mrDescription.trim()) {
       detalhamentoLines.push(mrDescription.trim());
     }
@@ -2074,20 +2127,21 @@ const categories = [
       price: finalPrice,
       cost: totalCost,
       materialCost: calc.totalMaterialCost + cubaCostTotal + accessoryCostTotal,
-      laborCost: calc.totalLaborCost,
+      laborCost: calc.totalLaborCost + extraLaborCost,
       fixedCostValue: calc.totalFixedCostValue,
       materialBreakdown: fullMaterialBreakdown,
-      laborBreakdown: calc.laborBreakdown,
+      laborBreakdown: [...calc.laborBreakdown, ...extraLaborLines],
       montagens: mrMontagens.length > 0 ? mrMontagens : undefined,
       assemblyCost: assemblyCost > 0 ? assemblyCost : undefined,
       assemblyBreakdown: assemblyBreakdown.length > 0 ? assemblyBreakdown : undefined,
       piecesBreakdown: validPieces,
-      extrasPriceTotal: montagemPriceTotal + cubaPriceTotal + accessoryPriceTotal,
-      extrasCostTotal: assemblyCost + cubaCostTotal + accessoryCostTotal,
+      extrasPriceTotal: montagemPriceTotal + cubaPriceTotal + accessoryPriceTotal + extraLaborCost,
+      extrasCostTotal: assemblyCost + cubaCostTotal + accessoryCostTotal + extraLaborCost,
       composition: {
         category: "GRANITO",
         cubas: mrCubas,
         accessories: mrAccessories,
+        extraHours: extraLaborLines.length > 0 && mrExtraHours ? mrExtraHours : undefined,
         notes: mrDescription.trim() || undefined,
       },
     };
@@ -2105,6 +2159,7 @@ const categories = [
     setMrAccessories([]);
     setMrSelectedAccessoryId("");
     setMrAccessoryQty(1);
+    setMrExtraHours(null);
   };
 
   // Produto pronto (categoria "ACESSORIO DE MOTOR"): sem medida, preço vem
@@ -2568,12 +2623,13 @@ const categories = [
       setMrAccessories(
         comp?.accessories ? comp.accessories.map((a) => ({ ...a })) : parseDetailComponents(item, "Acessório")
       );
+      setMrExtraHours(comp?.extraHours ? JSON.parse(JSON.stringify(comp.extraHours)) : null);
       setMrDescription(
         comp
           ? comp.notes || ""
           : String(item.internalDetail || "")
               .split("\n")
-              .filter((l) => l.trim() && !/^(Peça \d+|Cuba|Acessório|Montagem):/.test(l.trim()))
+              .filter((l) => l.trim() && !/^(Peça \d+|Cuba|Acessório|Montagem|Horas extras):/.test(l.trim()))
               .join("\n")
       );
       setMrSelectedMontagemId("");
@@ -2634,6 +2690,7 @@ const categories = [
     setMrMontagens([]);
     setMrCubas([]);
     setMrAccessories([]);
+    setMrExtraHours(null);
     setMrDescription("");
     setAcQuantity(1);
     setAcExtraService(0);
@@ -2753,6 +2810,9 @@ const categories = [
 
     const extrasPrice = item.extrasPriceTotal || 0;
     const extrasCost = item.extrasCostTotal || 0;
+    // Horas extras (dentro de extrasCost) continuam como mão de obra.
+    const extraLaborLines = extraHoursLines(item.composition?.extraHours);
+    const extraLaborCost = extraLaborLines.reduce((s, l) => s + l.total, 0);
     const validPieces = editingMarmorePieces.filter((p) => p.length > 0 && p.width > 0 && p.quantity > 0);
 
     // Refaz os textos que mostram as medidas — antes só preço/peças mudavam e
@@ -2784,11 +2844,11 @@ const categories = [
               // "Custo matéria-prima" continuar batendo com o CMV total
               // depois de reeditar as peças (o detalhamento por linha de
               // cuba/acessório específico não sobrevive à reedição).
-              materialCost: calc.totalMaterialCost + extrasCost,
-              laborCost: calc.totalLaborCost,
+              materialCost: calc.totalMaterialCost + extrasCost - extraLaborCost,
+              laborCost: calc.totalLaborCost + extraLaborCost,
               fixedCostValue: calc.totalFixedCostValue,
               materialBreakdown: calc.materialBreakdown,
-              laborBreakdown: calc.laborBreakdown,
+              laborBreakdown: [...calc.laborBreakdown, ...extraLaborLines],
               piecesBreakdown: validPieces,
               description,
               internalDetail: internalDetail || undefined,
@@ -4559,6 +4619,144 @@ const handleSavePDF = async () => {
                 O valor do acessório entra dentro do valor da peça — aparece só no detalhamento interno, o cliente não vê separado.
               </p>
             </div>
+
+            {/* 7. HORAS DE SERVIÇO EXTRAS — pelo custo, sem margem */}
+            <div>
+              <label className="block text-xs font-bold text-gray-600 mb-1 uppercase">7. Horas de serviço extras</label>
+              <button
+                type="button"
+                onClick={openMrExtraHours}
+                disabled={!mrSelectedProductId}
+                className="w-full h-11 flex items-center justify-center gap-2 rounded-lg border-2 border-dashed border-primary-300 bg-white text-sm font-bold text-primary-700 hover:bg-primary-50 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                ⏱ {mrExtraHoursLines.length > 0 ? "Editar horas de serviço extras" : "Adicionar horas de serviço"}
+              </button>
+              {mrExtraHoursLines.length > 0 && (
+                <div className="mt-2 space-y-1">
+                  {mrExtraHoursLines.map((l) => (
+                    <div key={l.role} className="flex items-center justify-between rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm">
+                      <span className="text-gray-700">
+                        {l.role.replace(" (extra)", "")} — {l.count}x {l.hours.toLocaleString("pt-BR")} h × R$ {l.rate.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                      <span className="font-semibold text-gray-900">
+                        R$ {l.total.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between text-xs font-bold text-gray-500 pt-1">
+                    <span>Total horas extras (soma no valor da peça, pelo custo):</span>
+                    <span className="flex items-center gap-3">
+                      R$ {mrExtraHoursCost.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      <button type="button" onClick={() => setMrExtraHours(null)} className="text-red-500 hover:text-red-700 font-semibold">
+                        Remover
+                      </button>
+                    </span>
+                  </div>
+                </div>
+              )}
+              <p className="text-[11px] text-gray-400 mt-1">
+                Horas a mais além das do cadastro do produto. Entram só pelo custo (sem lucro) e aparecem só no detalhamento interno.
+              </p>
+            </div>
+
+            {mrExtraHoursDraft && (() => {
+              const calcNow = getMarmoreCalculations();
+              const draftLines = extraHoursLines(mrExtraHoursDraft);
+              const draftCost = draftLines.reduce((s, l) => s + l.total, 0);
+              const draftHours = draftLines.reduce((s, l) => s + l.hours * l.count, 0);
+              const fmtH = (h: number) => h.toLocaleString("pt-BR", { maximumFractionDigits: 2 });
+              const fmtR = (v: number) => v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+              const setField = (key: keyof ExtraHours, field: "count" | "hours" | "rate", value: number) =>
+                setMrExtraHoursDraft((prev) => (prev ? { ...prev, [key]: { ...prev[key], [field]: value } } : prev));
+              return (
+                <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4" onClick={() => setMrExtraHoursDraft(null)}>
+                  <div className="w-full max-w-3xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+                    <div className="mb-4 flex items-start justify-between gap-4">
+                      <div>
+                        <h3 className="text-lg font-semibold text-gray-900">Horas de serviço extras</h3>
+                        <p className="text-sm text-gray-500">Somam no valor da peça pelo custo (pessoas × horas × valor/hora), sem lucro.</p>
+                      </div>
+                      <button type="button" onClick={() => setMrExtraHoursDraft(null)} className="rounded-full border border-gray-300 px-3 py-1 text-sm text-gray-600 hover:bg-gray-100">
+                        Fechar
+                      </button>
+                    </div>
+
+                    {/* O que já está na peça (horas do cadastro × m²) */}
+                    <div className="mb-5 rounded-xl border border-blue-200 bg-blue-50 p-4">
+                      <p className="text-xs font-bold uppercase text-blue-800 mb-2">Já incluído na peça</p>
+                      {calcNow ? (
+                        <>
+                          <p className="text-sm text-blue-900">
+                            Metragem: <b>{calcNow.totalAreaM2.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m²</b>
+                            {" · "}Horas: <b>{fmtH(calcNow.laborBreakdown.reduce((s, l) => s + l.hours * l.count, 0))} h</b>
+                            {" · "}Mão de obra: <b>R$ {fmtR(calcNow.totalLaborCost)}</b>
+                          </p>
+                          {calcNow.laborBreakdown.length > 0 ? (
+                            <ul className="mt-2 space-y-0.5 text-xs text-blue-900">
+                              {calcNow.laborBreakdown.map((l) => (
+                                <li key={l.role}>
+                                  {l.role}: {l.count}x {fmtH(l.hours)} h × R$ {fmtR(l.rate)} = R$ {fmtR(l.total)}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="mt-1 text-xs text-blue-800">Este produto não tem horas cadastradas.</p>
+                          )}
+                        </>
+                      ) : (
+                        <p className="text-sm text-blue-900">Informe as medidas das peças acima para ver a metragem e as horas já incluídas.</p>
+                      )}
+                    </div>
+
+                    {(["Produção", "Instalação"] as const).map((group) => (
+                      <div key={group} className="mb-4 rounded-xl border border-gray-200 bg-gray-50 p-4">
+                        <p className="text-xs font-bold uppercase text-gray-700 mb-2">{group}</p>
+                        <div className="grid grid-cols-[90px_1fr_1fr_1fr_1fr] gap-2 text-[10px] font-bold uppercase text-gray-400 mb-1">
+                          <span></span><span>Qtd</span><span>Horas extras</span><span>Valor/h (R$)</span><span>Total</span>
+                        </div>
+                        {EXTRA_HOURS_ROLES.filter((r) => r.group === group).map((r) => {
+                          const l = mrExtraHoursDraft[r.key];
+                          const total = (Number(l.count) > 0 ? Number(l.count) : 1) * (Number(l.hours) || 0) * (Number(l.rate) || 0);
+                          return (
+                            <div key={r.key} className="grid grid-cols-[90px_1fr_1fr_1fr_1fr] gap-2 items-center mb-2">
+                              <span className="text-sm text-gray-700">{r.label}</span>
+                              <input type="number" min={1} value={l.count} onChange={(e) => setField(r.key, "count", Number(e.target.value) || 0)} className="h-10 px-2 border rounded-lg text-gray-900 w-full min-w-0" />
+                              <input type="number" min={0} step={0.5} value={l.hours} onChange={(e) => setField(r.key, "hours", Number(e.target.value) || 0)} className="h-10 px-2 border rounded-lg text-gray-900 w-full min-w-0" />
+                              <input type="number" min={0} step={0.01} value={l.rate} onChange={(e) => setField(r.key, "rate", Number(e.target.value) || 0)} className="h-10 px-2 border rounded-lg text-gray-900 w-full min-w-0" />
+                              <span className="h-10 px-2 flex items-center rounded-lg border bg-white text-sm text-gray-900">R$ {fmtR(total)}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ))}
+
+                    <div className="flex items-center justify-between rounded-xl border border-primary-200 bg-primary-50 px-4 py-3 mb-4">
+                      <span className="text-sm font-semibold text-primary-800">
+                        Horas extras: {fmtH(draftHours)} h
+                        {calcNow ? ` · Total da peça: ${fmtH(calcNow.laborBreakdown.reduce((s, l) => s + l.hours * l.count, 0) + draftHours)} h` : ""}
+                      </span>
+                      <span className="text-lg font-bold text-primary-700">+ R$ {fmtR(draftCost)}</span>
+                    </div>
+
+                    <div className="flex justify-end gap-2">
+                      <button type="button" onClick={() => setMrExtraHoursDraft(null)} className="px-4 py-2 rounded-lg border border-gray-300 text-sm font-semibold text-gray-700 hover:bg-gray-100">
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMrExtraHours(draftLines.length > 0 ? mrExtraHoursDraft : null);
+                          setMrExtraHoursDraft(null);
+                        }}
+                        className="px-5 py-2 rounded-lg bg-green-600 hover:bg-green-700 text-white text-sm font-bold"
+                      >
+                        Salvar horas
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div>
               <label className="block text-xs font-bold text-gray-600 mb-1 uppercase">Descrição</label>

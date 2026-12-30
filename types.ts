@@ -224,6 +224,20 @@ export interface QuoteItemMaterialLine {
   totalCost: number;
 }
 
+// Horas de serviço a mais lançadas no orçamento (aba Mármore, botão
+// "Adicionar horas de serviço") — por cima das horas do cadastro do produto.
+export interface ExtraHoursLine {
+  count: number;
+  hours: number;
+  rate: number;
+}
+export interface ExtraHours {
+  prodProf: ExtraHoursLine;
+  prodHelp: ExtraHoursLine;
+  instProf: ExtraHoursLine;
+  instHelp: ExtraHoursLine;
+}
+
 export interface QuoteItemLaborLine {
   role: string;
   count: number;
@@ -349,6 +363,7 @@ export interface QuoteItem {
     category: "GRANITO" | "VIDROS" | "ALUMINIO" | "ACESSORIOS" | "PORTA_ENROLAR";
     cubas?: QuoteItemComponent[];
     accessories?: QuoteItemComponent[];
+    extraHours?: ExtraHours;
     estruturas?: (QuoteItemComponent & { width: number; height: number; color?: string })[];
     acessoriosVidro?: (QuoteItemComponent & { color?: string })[];
     notes?: string;
