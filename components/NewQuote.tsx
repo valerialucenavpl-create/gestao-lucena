@@ -4392,6 +4392,26 @@ const handleSavePDF = async () => {
                 </button>
               </div>
 
+              {/* Soma das medidas: total de m² (e valor das peças) conforme digita */}
+              <div className="flex flex-wrap items-start gap-3">
+              {(() => {
+                const valid = mrPieces.filter((p) => p.length > 0 && p.width > 0 && p.quantity > 0);
+                const totalM2 = valid.reduce((s, p) => s + (p.length / 1000) * (p.width / 1000) * p.quantity, 0);
+                const totalPecas = valid.reduce((s, p) => s + p.quantity, 0);
+                const piecesValue = getMarmoreCalculations()?.totalPrice ?? 0;
+                return (
+                  <div className="rounded-xl border-2 border-primary-300 bg-primary-50 p-3 min-w-[220px]">
+                    <span className="block text-[10px] font-bold text-primary-700 mb-1 uppercase">Total de metros quadrados</span>
+                    <span className="block text-2xl font-bold text-primary-800">
+                      {totalM2.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} m²
+                    </span>
+                    <span className="block text-xs text-primary-700 mt-1">
+                      {totalPecas} {totalPecas === 1 ? "peça" : "peças"} · R 
+                      {piecesValue.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                );
+              })()}
               <div className="rounded-xl border border-gray-200 bg-white p-3 max-w-xs">
                 <label className="block text-[10px] font-bold text-gray-500 mb-1 uppercase">
                   Acréscimo (R$)
@@ -4429,6 +4449,7 @@ const handleSavePDF = async () => {
                     </span>
                   )}
                 </p>
+              </div>
               </div>
             </div>
 
