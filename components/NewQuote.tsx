@@ -3720,9 +3720,6 @@ const handleSavePDF = async () => {
                     </div>
                   </div>
                 ))}
-                <p className="text-xs text-gray-500">
-                  Pode adicionar mais de um (ex.: carro num dia + moto noutro).
-                </p>
               </div>
             )}
 
